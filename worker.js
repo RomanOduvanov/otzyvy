@@ -454,7 +454,8 @@ async function tgSendReport(env, p, D0) {
 /* кураторы потока AI-креатор 2.0 */
 const CURATORS = [
   { id: 'anton', name: 'Антон', full: 'Антон Фрейм', uid: 504950432, about: 'Куратор потока AI-креатор 2.0' },
-  { id: 'kirill', name: 'Кирилл', full: 'Кирилл Кошкин', uid: 510261529, about: 'Куратор потока AI-креатор 2.0' }
+  { id: 'kirill', name: 'Кирилл', full: 'Кирилл Кошкин', uid: 510261529, about: 'Куратор потока AI-креатор 2.0' },
+  { id: 'andrey', name: 'Андрей', full: 'Андрей Пулькин', uid: 525513894, about: 'Куратор потока AI-креатор 2.0', nopick: 1 } /* 22.11: ведёт эфиры, ученикам в выбор куратора пока не показываем */
 ];
 const curPub = c => c && { id: c.id, name: c.name, full: c.full, about: c.about, uid: c.uid };
 /* ---------- кураторы в своей личке Telegram: бот школы подключён к их аккаунту через Telegram Business ---------- */
@@ -988,7 +989,7 @@ const APP = {
         if (!w.uid) w.uid = await softUid(env, w, uid);
         const s = await env.DB.prepare('SELECT curator, tg_chat, tg_token FROM student WHERE uid=?').bind(uid).first();
         const c = s && s.curator && CURATORS.find(x => x.id === s.curator);
-        if (!c) return json(req, { ok: true, auth: !!w.uid, cur: null, curators: CURATORS.map(curPub) });
+        if (!c) return json(req, { ok: true, auth: !!w.uid, cur: null, curators: CURATORS.filter(c => !c.nopick).map(curPub) });
         const h = await curHours(env, c.id), hr = msk().getUTCHours(), st = (await curStats(env, 14)).curators.find(x => x.id === c.id) || {};
         const log = (await kvGet(env, 'bclog:' + c.id)) || [];
         const out = { ok: true, auth: !!w.uid, cur: Object.assign(curPub(c), { tg: await curTg(env, c.id), hours: h }), online: curOn(h, await curDays(env, c.id)), median: st.median == null ? null : st.median, in2h: st.in2h == null ? null : st.in2h, answered: st.answered || 0 };
@@ -999,14 +1000,14 @@ const APP = {
         const w = await who(env, u.searchParams.get('t'), 'a'); if (w.bad || (w.uid && w.uid !== uid)) return deny(req);
         if (!w.uid) w.uid = await softUid(env, w, uid);
         if (!w.uid) { const s = await env.DB.prepare('SELECT curator FROM student WHERE uid=?').bind(uid).first(); const c0 = s && s.curator && CURATORS.find(x => x.id === s.curator);
-          return json(req, { ok: true, auth: false, tg_ok: true, cur: c0 ? curPub(c0) : null, curators: CURATORS.map(curPub) }) }
+          return json(req, { ok: true, auth: false, tg_ok: true, cur: c0 ? curPub(c0) : null, curators: CURATORS.filter(c => !c.nopick).map(curPub) }) }
         const r = await studentRow(env, uid);
         /* 04.11 (Роман): need_cur — ученик текущего потока (строка рейтинга) без куратора: на сайте висит плашка «Выбери куратора» */
         let need_cur = false; if (!r.curator && !isStaffUid(env, uid)) { try { const D = await loadData(env); need_cur = (D.rows || []).some(x => x.uid != null && +x.uid === +uid) } catch (e) {} }
         /* 04.11 (Роман: «индивидуальный доступ показывается бессрочным»): срок доступа по своим ссылкам — из cpay (GetCourse видит только заказ без срока) */
         let cpay = []; try { const em = await env.DB.prepare('SELECT email FROM gc_name WHERE uid=?').bind(uid).first(); if (em && em.email) cpay = (await qAll(env.DB.prepare("SELECT items, until, st FROM cpay WHERE email=? AND st IN ('granted','expired') ORDER BY id DESC LIMIT 10").bind(em.email))).map(c => ({ title: 'Индивидуальный доступ: ' + JSON.parse(c.items || '[]').map(id => (CPAY_ITEMS.find(x => x.id === id) || {}).t || '').filter(Boolean).map(t => t.replace(/^Бонус: /, '')).join(', '), until: c.until, st: c.st })) } catch (e) {}
         const dm = await demoOf(env, uid); if (dm) need_cur = false;
-        return json(req, { ok: true, auth: true, need_cur, cpay, demo: dm ? { until: dm.until, on: Date.parse(dm.until) > Date.now() ? 1 : 0 } : null, tg_ok: !!r.tg_chat, tg_link: 'https://t.me/' + BOT(env) + '?start=s_' + r.tg_token, cur: r.curator ? Object.assign(curPub(CURATORS.find(c => c.id === r.curator)) || {}, { tg: await curTg(env, r.curator), hours: await curHours(env, r.curator) }) : null, curators: CURATORS.map(curPub) }) }
+        return json(req, { ok: true, auth: true, need_cur, cpay, demo: dm ? { until: dm.until, on: Date.parse(dm.until) > Date.now() ? 1 : 0 } : null, tg_ok: !!r.tg_chat, tg_link: 'https://t.me/' + BOT(env) + '?start=s_' + r.tg_token, cur: r.curator ? Object.assign(curPub(CURATORS.find(c => c.id === r.curator)) || {}, { tg: await curTg(env, r.curator), hours: await curHours(env, r.curator) }) : null, curators: CURATORS.filter(c => !c.nopick).map(curPub) }) }
       /* 05.11 (Роман): «Мои покупки» → «Перевести в бонусные рубли». Бонусный счёт школы = баллы рейтинга − уже переведённое (рейтинг не трогаем).
          Сумма раскладывается на группы «Бонусы из рейтинга +1/+2/…/+8192» и группу «…: к зачислению»; процесс GetCourse 2635486 начисляет бонусные рубли и снимает группы. */
       if (path === '/bonus') { let o = {}; if (req.method === 'POST') { try { o = JSON.parse(await req.text() || '{}') } catch (e) {} } await ensure(env);
@@ -5729,7 +5730,7 @@ async function ef7Who(env, e) { const L = await qAll(env.DB.prepare("SELECT s.k,
 async function ef7Save(env, req, u, o, W, now) { const old = +o.id ? await efGet(env, +o.id) : null; if (+o.id && !old) return { ok: false, err: 'Эфир не найден', st: 404 }; if (old && !efOwn(W, old)) return { ok: false, err: 'Это эфир другого ведущего', st: 403 };
   const c0 = old ? efJ(old.cfg, {}) : {}, host = W.adm ? (o.host != null ? String(o.host) : (old ? old.host_cid : '')) : W.cid; if (!W.adm && old && old.host_cid !== W.cid) return { ok: false, err: 'Это эфир другого ведущего', st: 403 };
   const curE = host !== 'admin'; if (curE && !ef7Cur(host)) return { ok: false, err: 'Выбери куратора', st: 400 };
-  const acc = ['cur', 'all', 'sel'].includes(o.access) || (o.access === 'amz' && W.adm && !curE) ? o.access : old ? old.tariff : (curE ? 'cur' : 'all'); /* 08.11 q2: «Премиум Амазон» — у эфира Романа для учеников (как в старом пульте) */
+  const acc = ['cur', 'all', 'sel'].includes(o.access) || (o.access === 'amz' && W.adm) ? o.access : old ? old.tariff : (curE ? 'cur' : 'all'); /* 08.11 q2: «Премиум Амазон» — у эфира Романа для учеников (как в старом пульте) */
   /* 08.11 r5 (редактор 5.3б): + описание, длительность, формат (комната / OBS), сцена, доступ к записи (−1 — не показывать), запись, главы, обложка — меняется только переданное */
   const room0 = old ? (c0.room ? 1 : 0) : (curE ? 1 : 0), room = o.room != null ? (+o.room ? 1 : 0) : room0;
   const P = { id: old ? old.id : 0, title: o.title != null ? o.title : old && old.title, about: o.about != null ? bStr(o.about, 1000) : old ? old.about || '' : '', host, kind: old ? old.kind : 'live', access: acc, status: old ? old.status : 'plan', dur: o.dur != null ? +o.dur || 60 : old ? old.dur : 60, cover: o.cover !== undefined ? (o.cover || null) : old ? old.cover : null,
