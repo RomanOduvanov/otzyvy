@@ -63,6 +63,7 @@ export const SCHEMA = [
   'CREATE TABLE IF NOT EXISTS tg_admin (chat TEXT PRIMARY KEY, name TEXT, added TEXT)',
   'CREATE TABLE IF NOT EXISTS student (uid INTEGER PRIMARY KEY, name TEXT, tg_chat TEXT, tg_token TEXT, tg_at TEXT, curator TEXT, cur_at TEXT)',
   'CREATE TABLE IF NOT EXISTS gc_name (uid INTEGER PRIMARY KEY, name TEXT, at TEXT)',
+  'CREATE TABLE IF NOT EXISTS grp_member (gid INTEGER NOT NULL, uid INTEGER NOT NULL, at TEXT, PRIMARY KEY (gid, uid))',
   'CREATE TABLE IF NOT EXISTS mail_off (uid INTEGER PRIMARY KEY, kind TEXT, at TEXT)',
   'CREATE TABLE IF NOT EXISTS bc_plan (id INTEGER PRIMARY KEY AUTOINCREMENT, cc TEXT, role TEXT, cid TEXT, at INTEGER, data TEXT, st TEXT, done INTEGER DEFAULT 0, sent INTEGER DEFAULT 0, fail INTEGER DEFAULT 0, msent INTEGER DEFAULT 0, created INTEGER)',
   'CREATE TABLE IF NOT EXISTS stu_tg (uid INTEGER PRIMARY KEY, username TEXT, at TEXT)', /* 30.10: Telegram ученика из формы первого входа — видит куратор */ /* 30.10: отписка от писем о модулях */
@@ -683,6 +684,47 @@ async function gcExport(env, kind, from, to, host = GC_HOST, key = env.GC_KEY, t
     if (x.success && x.info && Array.isArray(x.info.items)) { if (!Array.isArray(x.info.fields)) throw new Error('GetCourse: в экспорте нет списка колонок'); return x.info } }
   throw new Error('GetCourse: экспорт не успел');
 }
+/* ---------- 28.11 (Роман): потоки — отдельные продукты. Рассылки и эфиры выбирают поток (и тариф внутри него).
+   Поток 2.0 — из рейтинга (D.rows). Остальные — группы GetCourse с названием «<версия> — Закрытая группа …» или «<версия> — Поток …»: новый поток подхватывается сам, как только в GetCourse появится такая группа.
+   Тариф ученика нового потока — группа той же версии «<версия> — Базовый / Премиум / Премиум Амазон». Состав групп — выгрузкой GetCourse раз в сутки (крон :45), «Обновить» в пульте — сразу. ---------- */
+const STREAM_RE = /^\s*(\d+\.\d+)\s*[—–-]\s*(Закрытая группа|Поток)\b/i, TAR_RE = /^\s*(\d+\.\d+)\s*[—–-]\s*(Базовый|Премиум Амазон|Премиум)\s*$/i, TAR_ORD = ['Премиум Амазон', 'Премиум', 'Базовый'];
+async function gcGroups(env, B, force) { const c = await kvGet(env, 'gc_groups'); if (c && !force && Date.now() - c.at < 864e5) return c.L;
+  if (!env.GC_KEY) return (c && c.L) || []; const j = await gcCall(env, GC_HOST, GC_HOST + '/pl/api/account/groups?key=' + encodeURIComponent(env.GC_KEY), B); if (!j) return (c && c.L) || [];
+  const raw = Array.isArray(j.info) ? j.info : Array.isArray(j.result) ? j.result : Array.isArray(j) ? j : (j.info && Array.isArray(j.info.items)) ? j.info.items : [];
+  const L = raw.map(g => ({ id: +(g.id || g.group_id), name: String(g.name || g.title || '').trim() })).filter(g => g.id && g.name);
+  if (!L.length) { await logIt(env, 'streams-err', 0, 'groups: ' + JSON.stringify(j).slice(0, 300)); await kvPut(env, 'gc_groups', JSON.stringify({ at: Date.now() - 864e5 + 6 * 36e5, L: (c && c.L) || [] })); return (c && c.L) || [] } /* не дёргать GetCourse каждую минуту при ошибке — повтор через 6 ч */
+  await kvPut(env, 'gc_groups', JSON.stringify({ at: Date.now(), L })); return L }
+async function streamsCfg(env, B) { const G = await gcGroups(env, B), out = { streams: [], tars: {} };
+  for (const g of G) { let m = g.name.match(STREAM_RE); if (m) { out.streams.push({ id: 'g' + g.id, gid: g.id, ver: m[1], name: g.name.replace(/^\s*\d+\.\d+\s*[—–-]\s*/, '').trim(), full: g.name }); continue }
+    m = g.name.match(TAR_RE); if (m) { const t = TAR_ORD.find(x => x.toLowerCase() === m[2].toLowerCase()) || m[2]; (out.tars[m[1]] = out.tars[m[1]] || []).push({ gid: g.id, tar: t }) } }
+  return out }
+/* одна выгрузка за запуск: сначала то, что не обновлялось дольше суток (или сброшено кнопкой «Обновить») */
+async function streamsJob(env, B, force) { B = B || budget(8); if (!env.GC_KEY) return { skip: 'nokey' }; await ensure(env);
+  const C = await streamsCfg(env, B), need = []; for (const st of C.streams) { need.push(st.gid); for (const t of C.tars[st.ver] || []) need.push(t.gid) }
+  const uniq = [...new Set(need)]; if (!uniq.length) return { none: 1 }; const today = dayStr(), stamps = (await kvGet(env, 'grp_day')) || {};
+  const gid = uniq.find(g => (force || stamps[g] !== today) && !stamps['busy' + g]) || uniq.find(g => stamps[g] !== today); if (!gid) return { fresh: uniq.length };
+  const info = await gcExportStep(env, 'grp' + gid, 'groups/' + gid + '/users', '2020-01-01', today, GC_HOST, env.GC_KEY, B, 3); if (!info) return { pending: gid };
+  const F = info.fields.map(f => String(f).trim()), fx = re => F.findIndex(f => re.test(f)), I = { id: fx(/^(id|ID|Id|Номер)$/), fn: fx(/^Имя$/i), ln: fx(/^Фамилия$/i), full: fx(/^(ФИО|Пользователь|Имя Фамилия)$/i), em: fx(/^(email|e-mail|эл\.? ?почта|почта)$/i) };
+  if (I.id < 0) { await logIt(env, 'streams-err', 0, 'grp ' + gid + ' колонки: ' + F.slice(0, 20).join(', ')); stamps[gid] = today; await kvPut(env, 'grp_day', JSON.stringify(stamps)); return { err: 'cols' } }
+  const now = new Date().toISOString(), uids = [], st = [env.DB.prepare('DELETE FROM grp_member WHERE gid=?').bind(gid)], ins = env.DB.prepare('INSERT OR REPLACE INTO grp_member (gid, uid, at) VALUES (?,?,?)'), nm = env.DB.prepare('INSERT INTO gc_name (uid, name, at, email) VALUES (?,?,?,?) ON CONFLICT(uid) DO UPDATE SET email=COALESCE(excluded.email, gc_name.email), name=COALESCE(gc_name.name, excluded.name)');
+  try { await env.DB.prepare('ALTER TABLE gc_name ADD COLUMN email TEXT').run() } catch (e) {}
+  for (const r of info.items) { const uid = +r[I.id]; if (!okUid(uid)) continue; uids.push(uid); st.push(ins.bind(gid, uid, now));
+    const n = (I.fn >= 0 ? [r[I.fn], I.ln >= 0 ? r[I.ln] : ''].join(' ') : String(r[I.full] || '')).replace(/\s+/g, ' ').trim(), em = I.em >= 0 ? String(r[I.em] || '').trim().toLowerCase() : '';
+    st.push(nm.bind(uid, (n || null) && n.slice(0, 80), now, /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(em) ? em : null)) }
+  for (let i = 0; i < st.length; i += 90) await env.DB.batch(st.slice(i, i + 90));
+  stamps[gid] = today; await kvPut(env, 'grp_day', JSON.stringify(stamps)); await memoClear(env, 'stu:'); await memoClear(env, 'strm'); await logIt(env, 'streams-sync', 0, gid + ' ' + uids.length); return { gid, n: uids.length } }
+/* кто в каких потоках: uid → { st: [id потока], tar } (для потоков из групп; поток рейтинга добавляет appStudents) */
+async function streamMembers(env) { return memo(env, 'strm', 120, async () => { const C = await streamsCfg(env), M = {}; let rows = []; try { rows = await qAll(env.DB.prepare('SELECT gid, uid FROM grp_member')) } catch (e) { return { C, M } }
+  const byG = {}; for (const r of rows) (byG[r.gid] = byG[r.gid] || new Set()).add(+r.uid);
+  for (const st of C.streams) for (const uid of byG[st.gid] || []) { const m = M[uid] = M[uid] || { st: [], tar: null }; m.st.push(st.id);
+    if (!m.tar) for (const t of TAR_ORD) { const g = (C.tars[st.ver] || []).find(x => x.tar === t); if (g && byG[g.gid] && byG[g.gid].has(uid)) { m.tar = t; break } } }
+  return { C, M } }) }
+const ratingStreamId = D => String((D && (D.stream || (D.course && D.course.stream))) || '2.0');
+async function streamsList(env) { let D = null; try { D = await loadData(env) } catch (e) {} const { C, M } = await streamMembers(env), rid = ratingStreamId(D), cnt = {}, tars = {};
+  for (const uid in M) for (const id of M[uid].st) { cnt[id] = (cnt[id] || 0) + 1; if (M[uid].tar) (tars[id] = tars[id] || new Set()).add(M[uid].tar) }
+  const rT = new Set(); let rn = 0; for (const r of (D && D.rows) || []) if (r.uid != null) { rn++; if (r.tar) rT.add(String(r.tar)) }
+  const stamps = (await kvGet(env, 'grp_day')) || {};
+  return [{ id: rid, name: 'Поток ' + rid, n: rn, tariffs: TAR_ORD.filter(t => rT.has(t)), src: 'rating' }].concat(C.streams.map(st => ({ id: st.id, name: st.name, full: st.full, n: cnt[st.id] | 0, tariffs: TAR_ORD.filter(t => tars[st.id] && tars[st.id].has(t)), src: 'gc', synced: stamps[st.gid] || null }))) }
 async function syncPay(env, from, to, B, polls = 3) {
   const info = await gcExportStep(env, 'pay', 'payments', from, to, GC_HOST, env.GC_KEY, B, polls); if (!info) return { pending: true, from, to };
   const F = info.fields, ix = n => F.indexOf(n), now = new Date().toISOString();
@@ -1070,14 +1112,14 @@ export default {
 const CRON_JOBS = { '5 * * * *': ['bcplan', 'efir', 'report', 'care', 'names', 'modmail', 'rev', 'efkin', 'cpay', 'evgc', 'evform', 'evfst'], '25 * * * *': ['bcplan', 'prep', 'efir', 'pay', 'names', 'cpay', 'crask', 'efkin', 'evgc', 'evform', 'evfst'], '45 * * * *': ['bcplan', 'efir', 'cur', 'digest', 'urgent', 'bank', 'care', 'insights', 'pay', 'report', 'cpay', 'efkin', 'evgc', 'evform', 'evfst'],
   '20 6 * * *': ['prep'], '30 6 * * *': ['digest', 'prep'],
   /* 08.11 Э0.П (§3.7.7): каждую минуту — только на Workers Paid (на Free Cloudflare шестое расписание не примет). efsig — сигнал OBS и «Ты в эфире?» (efnudge внутри kinAutoLive); bcplan / evq / efir — постановка в tg_q; tgq — отправка (последней, до 50 с) */
-  '* * * * *': ['efsig', 'bcplan', 'evq', 'efir', 'gcretry', 'formq', 'gcusers', 'formst', 'tgq'] }; /* 03.11 этап 3: 9:20 МСК — черновики ИИ (prep, доделывает в 9:25 и 9:30), 9:30 — утренняя сводка (digest; если отдельного расписания нет — в 9:45), срочные — раз в час (urgent) */ /* 30.10: efir — напоминания об эфирах в каждом запуске (за сутки, за час, при старте) */
+  '* * * * *': ['efsig', 'bcplan', 'evq', 'efir', 'gcretry', 'formq', 'gcusers', 'formst', 'tgq', 'streams'] }; /* 03.11 этап 3: 9:20 МСК — черновики ИИ (prep, доделывает в 9:25 и 9:30), 9:30 — утренняя сводка (digest; если отдельного расписания нет — в 9:45), срочные — раз в час (urgent) */ /* 30.10: efir — напоминания об эфирах в каждом запуске (за сутки, за час, при старте) */
 async function cronRun(env, cron) {
   const MIN = cron === '* * * * *', B = budget(MIN ? 900 : 45), jobs = CRON_JOBS[cron] || [], out = {}; /* 08.11 Э0.П: неизвестная строка — ничего (раньше — дайджесты, отчёты и банк), лог cron-unknown */
   if (!CRON_JOBS[cron]) { try { await logIt(env, 'cron-unknown', 0, String(cron)) } catch (x) {} return out }
   try { await ensure(env) } catch (e) { try { await logIt(env, 'cron-err', 0, 'ensure ' + (e && e.message || e)) } catch (x) {} }
   if (MIN) { try { await kvPut(env, 'cron_min', String(Date.now())); if ((await kvGet(env, 'cf_plan')) == null) await kvPut(env, 'cf_plan', 'paid'); TGQ.pAt = -1e15 } catch (e) {} } /* метка «минутное расписание идёт» — без неё tg_q не включается */
   try { await logIt(env, 'cron-run', 0, cron + ' ' + jobs.join(',')) } catch (x) {}
-  for (const j of jobs) { try { out[j] = await (j === 'report' ? runHourly(env, false, B) : j === 'pay' ? syncPayAuto(env, B) : j === 'cpay' ? cpayJob(env, B) : j === 'crask' ? crAskJob(env, B) : j === 'bcplan' ? bcPlanTick(env, B) : j === 'names' ? syncNames(env, B) : j === 'modmail' ? modMailJob(env, B) : j === 'rev' ? revJob(env, B) : j === 'care' ? careTick(env, B) : j === 'insights' ? insightsJob(env, B) : j === 'bank' ? bankJob(env, B) : j === 'efir' ? efirJob(env, B) : j === 'evq' ? evTick(env) : j === 'efsig' ? kinAutoLive(env, msNow()) : j === 'gcretry' ? efLeadRetryTick(env, B, 20) : j === 'formq' ? evFormTick(env, B, 10) : j === 'gcusers' ? evGcTick(env, B, 50) : j === 'formst' ? (new Date(msNow()).getUTCMinutes() % 10 ? { skip: 'min' } : evFormStatus(env, B, 10)) : j === 'tgq' ? ((await tgqPaid(env)) ? tgqDrain(env, 'cron', B) : { skip: 'free' }) : j === 'efkin' ? kinRecJob(env, B) : j === 'evgc' ? evGcTick(env, B) : j === 'evform' ? evFormTick(env, B) : j === 'evfst' ? evFormStatus(env, B) : j === 'prep' ? prepJob(env, B) : j === 'digest' ? digestJob(env, B) : j === 'urgent' ? urgentJob(env, B) : curJob(env, B)) }
+  for (const j of jobs) { try { out[j] = await (j === 'streams' ? streamsJob(env, B) : j === 'report' ? runHourly(env, false, B) : j === 'pay' ? syncPayAuto(env, B) : j === 'cpay' ? cpayJob(env, B) : j === 'crask' ? crAskJob(env, B) : j === 'bcplan' ? bcPlanTick(env, B) : j === 'names' ? syncNames(env, B) : j === 'modmail' ? modMailJob(env, B) : j === 'rev' ? revJob(env, B) : j === 'care' ? careTick(env, B) : j === 'insights' ? insightsJob(env, B) : j === 'bank' ? bankJob(env, B) : j === 'efir' ? efirJob(env, B) : j === 'evq' ? evTick(env) : j === 'efsig' ? kinAutoLive(env, msNow()) : j === 'gcretry' ? efLeadRetryTick(env, B, 20) : j === 'formq' ? evFormTick(env, B, 10) : j === 'gcusers' ? evGcTick(env, B, 50) : j === 'formst' ? (new Date(msNow()).getUTCMinutes() % 10 ? { skip: 'min' } : evFormStatus(env, B, 10)) : j === 'tgq' ? ((await tgqPaid(env)) ? tgqDrain(env, 'cron', B) : { skip: 'free' }) : j === 'efkin' ? kinRecJob(env, B) : j === 'evgc' ? evGcTick(env, B) : j === 'evform' ? evFormTick(env, B) : j === 'evfst' ? evFormStatus(env, B) : j === 'prep' ? prepJob(env, B) : j === 'digest' ? digestJob(env, B) : j === 'urgent' ? urgentJob(env, B) : curJob(env, B)) }
     catch (e) { out[j] = { err: String(e && e.message || e) }; try { await logIt(env, 'cron-' + j + '-err', 0, out[j].err) } catch (x) {} } }
   if (B.n >= B.max - 3) try { await logIt(env, 'cron-budget', 0, (cron || '?') + ' · ' + B.n + ' запросов') } catch (x) {}
   return out }
@@ -1553,15 +1595,18 @@ async function appStudents0(env, cid) { /* D1 на бесплатном тари
   const T = {}, L = {}, U = {}, W = {}; for (const x of ts.results || []) T[x.uid] = x.t | 0; for (const x of ls.results || []) L[x.uid] = x.d; for (const x of (as && as.results) || []) { const t = Date.parse(x.seen); if (!t) continue; const d = dayStr(new Date(t)); if (!L[x.uid] || d > L[x.uid]) L[x.uid] = d }
   for (const x of us.results || []) U[x.chat] = x.username; for (const x of ws.results || []) if (x.uid) W[x.uid] = x.since;
   /* 04.11 (Роман): поиск по e-mail во вкладке «Ученики» — почта из выгрузки пользователей GetCourse (gc_name.email, обновляется раз в день) */
-  const EM = {}; try { for (const x of await qAll(env.DB.prepare('SELECT uid, email FROM gc_name WHERE email IS NOT NULL'))) EM[x.uid] = x.email } catch (e) {}
+  const EM = {}, GN = {}; try { for (const x of await qAll(env.DB.prepare('SELECT uid, email, name FROM gc_name'))) { if (x.email) EM[x.uid] = x.email; if (x.name) GN[x.uid] = x.name } } catch (e) {}
+  /* 28.11: потоки из групп GetCourse (закрытая группа 25.11 и следующие) — у каждого ученика список потоков st и тариф */
+  let SM = {}; try { SM = (await streamMembers(env)).M || {} } catch (e) {} const rid = ratingStreamId(D);
   const out = [];
   const priv = !!(D.rows.length && D.rows[0].uid != null), byU = {}; if (priv) for (const r of D.rows) byU[String(r.uid)] = r;
   const MU = {}; for (const m of (D.hw_multi || [])) if (m.status !== 'accepted') MU[+m.uid] = (MU[+m.uid] || 0) + 1;
   const GS = await gcStaffSet(env), SR = (rs.results || []).filter(s => !isStaffUid(env, s.uid) && !GS.has(+s.uid)), have = {}; for (const s of SR) have[s.uid] = 1;
   /* админ «Все»: весь поток из рейтинга, даже без записи в базе и без куратора; без строк «id …» у тех, кого нет в рейтинге и кто не заходил */
   if (cid === 'all' && priv) for (const x of D.rows) if (x.uid != null && !have[+x.uid] && !isStaffUid(env, x.uid) && !GS.has(+x.uid)) { have[+x.uid] = 1; SR.push({ uid: +x.uid, name: x.name, curator: null, tg_chat: null }) }
-  for (const s of SR) { const r = (priv ? byU[String(s.uid)] : byH[await hashUid(s.uid)]) || null; if (cid === 'all' && !r && !s.curator) continue; /* «Все» у админа = текущий поток (рейтинг) + все, у кого есть куратор; старые потоки из базы не показываем */
-    out.push({ uid: s.uid, name: (r && r.name) || s.name || ('id ' + s.uid), cur: s.curator, tar: r && r.tar || null, acc: r && r.acc || null,
+  if (cid === 'all') for (const k in SM) { const uid = +k; if (!have[uid] && !isStaffUid(env, uid) && !GS.has(uid)) { have[uid] = 1; SR.push({ uid, name: GN[uid] || null, curator: null, tg_chat: null }) } }
+  for (const s of SR) { const r = (priv ? byU[String(s.uid)] : byH[await hashUid(s.uid)]) || null; if (cid === 'all' && !r && !s.curator && !SM[s.uid]) continue; /* «Все» у админа = текущий поток (рейтинг) + все, у кого есть куратор; старые потоки из базы не показываем */
+    const sm = SM[s.uid]; out.push({ uid: s.uid, name: (r && r.name) || s.name || GN[s.uid] || ('id ' + s.uid), cur: s.curator, tar: (r && r.tar) || (sm && sm.tar) || null, st: (r ? [rid] : []).concat(sm ? sm.st : []), acc: r && r.acc || null,
       place: r && r.place || null, pts: r ? r.pts | 0 : null, week: r ? r.week | 0 : null, lessons: r ? r.lessons | 0 : null, hw: r ? r.hw | 0 : null, ontime: r && r.ontime != null ? r.ontime : null,
       t7: T[s.uid] || 0, last: L[s.uid] || null, tg: !!s.tg_chat, tgu: s.tg_chat && U[s.tg_chat] || null, tgid: s.tg_chat || null, wait: W[s.uid] || null, multi: MU[s.uid] || 0, em: EM[s.uid] || null }) }
   return { n: D.n, total: D.total_lessons, students: out };
@@ -1617,6 +1662,9 @@ async function appApi(env, req, path) {
   if (path === '/app/api/bclog') return ajson({ ok: true, log: (await kvGet(env, 'bclog:' + c)) || [] });
   /* 04.11 (Роман): рассылка в Telegram, на почту или туда и туда (ch: tg | mail | both). Почта — из выгрузки GetCourse (gc_name.email), письмо в стиле писем школы, отписка — mail_off */
   if (path === '/app/api/broadcast' && req.method === 'POST') { const o = await req.json().catch(() => ({})); const r = await bcSend(env, s, o); return ajson(r, r.ok === false ? 400 : 200) }
+  /* 28.11: потоки для рассылок и эфиров; «Обновить» (админ) — заново выгрузить составы групп из GetCourse */
+  if (path === '/app/api/streams') { if (req.method === 'POST') { if (s.role !== 'admin') return ajson({ ok: false, err: 'Только админ' }, 403); await kvPut(env, 'grp_day', JSON.stringify({})); await kvDel(env, 'gc_groups'); await memoClear(env, 'strm'); let r = null; try { r = await streamsJob(env, budget(8), true) } catch (e) { r = { err: String(e.message || e).slice(0, 200) } } return ajson({ ok: true, r, streams: await streamsList(env) }) }
+    return ajson({ ok: true, streams: await streamsList(env) }) }
   /* 04.11 (Роман): запланированные рассылки — на день и время (МСК). Хранятся в bc_plan, отправляет bcPlanTick пачками по 35 (крон + любые запросы к серверу, не чаще раза в минуту) */
   if (path === '/app/api/bcplan' && req.method === 'POST') { const o = await req.json().catch(() => ({})); await ensure(env); const cc = appScope(s, o.c), at = +o.at || 0, text = String(o.text || '').trim().slice(0, 3000);
     if (!text) return ajson({ ok: false, err: 'Пустое сообщение' }, 400); if (!(at > Date.now() + 60e3) || at > Date.now() + 90 * 864e5) return ajson({ ok: false, err: 'Время — в будущем, не дальше 90 дней' }, 400);
@@ -3390,7 +3438,7 @@ async function efName(env, W) { if (W.nm) return W.nm; if (W.me === 'admin') ret
 /* может ли смотреть: команда — всё; ученик — по доступу эфира; гость — только открытые */
 async function efCan(env, e, W) { if (!e || e.del) return false; if (W.staff) return true; const acc = e.tariff || 'all'; if (acc === 'open') return true; if (W.me === 'guest') return false;
   /* 04.11 (Роман): «Выбранные ученики» — список uid в cfg.uids (индивидуальный тариф, отдельные ученики) */
-  if (acc === 'sel') { const c = efJ(e.cfg, {}); if (c.access && Array.isArray(c.access.streams)) return ev2CanAcc(env, c.access, W); const L = c.uids || []; return L.indexOf(+W.uid) >= 0 }
+  if (acc === 'sel') { const c = efJ(e.cfg, {}); if (c.access && Array.isArray(c.access.streams)) return ev2CanAcc2(env, c.access, W); const L = c.uids || []; return L.indexOf(+W.uid) >= 0 }
   /* 1.11 (Роман): ученик видит эфиры своего куратора + общие эфиры Романа. Эфир куратора — только его ученикам, кроме явно выбранного «Весь поток» (04.11) */
   if (CURATORS.some(c => c.id === e.host_cid) && acc === 'cur') { const st = await env.DB.prepare('SELECT curator FROM student WHERE uid=?').bind(W.uid).first(); return !!(st && st.curator && st.curator === e.host_cid) }
   if (acc === 'all') return true;
@@ -3413,6 +3461,7 @@ function efPub(e, now, x) { x = x || {}; const cfg = efJ(e.cfg, {}), S = efState
    Теперь при планировании эфира создаются 3 рассылки в пульте (bc_plan, видно во «Рассылках»): за сутки, за час и на старте — всем, кому эфир доступен
    (ученики куратора / весь поток / Amazon / выбранные). Получатели считаются в момент отправки. Ведущий нажал «Начать» раньше — стартовая уходит сразу. ---------- */
 async function efAudUids(env, e) { const cf = efJ(e.cfg, {}), acc = e.tariff || 'all';
+  if (acc === 'sel' && cf.access && Array.isArray(cf.access.streams) && cf.access.streams.length) { const S = cf.access.streams, T = cf.access.tariffs || []; return ((await appStudents(env, 'all')).students || []).filter(x => (x.st || []).some(i => S.includes(i)) && (!T.length || T.includes(String(x.tar || '')))).map(x => +x.uid) }
   if (acc === 'sel') return (cf.uids || []).map(Number);
   if (acc === 'open') return [];
   const host = e.host_cid && e.host_cid !== 'admin' ? e.host_cid : null, L = ((await appStudents(env, acc === 'cur' && host ? host : 'all')).students || []);
@@ -4017,7 +4066,7 @@ async function efirHostApi(env, req, path, u, o, W, now) { if (!W.s) return W.mo
     if (m[2].length > 1400000) return json(req, { ok: false, err: 'Картинка слишком большая — до 1 МБ' }, 400);
     const r = await env.DB.prepare('INSERT INTO efir_cover (mime, data, by_uid, at) VALUES (?,?,?,?) RETURNING id').bind(m[1], m[2], W.uid || 0, now).first(); return json(req, { ok: true, id: r.id, url: '/efir/cover?id=' + r.id }) }
   if (path === '/efir/host/prod') { if (!W.adm) return json(req, { ok: false, err: 'Только админ' }, 403); await ef2Ensure(env); return json(req, await ev2Prod(env, req, o, W)) }
-  if (path === '/efir/host/streams') { if (!W.adm) return json(req, { ok: false, err: 'Только админ' }, 403); return json(req, await ev2Streams(env)) }
+  if (path === '/efir/host/streams') { if (!W.adm && !W.staff) return json(req, { ok: false, err: 'Только команда' }, 403); return json(req, Object.assign(await ev2Streams(env), { list: await streamsList(env) })) }
   /* Kinescope: без ключа работает по ID/ссылке плеера; с секретом KINESCOPE_KEY — список видео (GET https://api.kinescope.io/v1/videos, документация docs.kinescope.com/api) */
   /* 1.11: разбор, почему запись не подтянулась (только админ; ключей не отдаём) */
   if (path === '/efir/kin/norec') { if (!W.adm) return json(req, { ok: false, err: 'Только админ' }, 403); const e = await efGet(env, u.searchParams.get('id')); if (!e) return json(req, { ok: false }); const c0 = efJ(e.cfg, {}); c0.norec = 1; await env.DB.prepare('UPDATE efir SET cfg=? WHERE id=?').bind(JSON.stringify(c0), e.id).run(); return json(req, { ok: true }) }
@@ -4068,7 +4117,7 @@ async function efirHostApi(env, req, path, u, o, W, now) { if (!W.s) return W.mo
   if (path === '/efir/host/cur/get') { const e = await efGet(env, u.searchParams.get('id')); if (!e) return json(req, { ok: false, err: 'Эфир не найден' }, 404); if (!efOwn(W, e)) return json(req, { ok: false, err: 'Это эфир другого ведущего' }, 403); const cf = efJ(e.cfg, {});
     /* 08.11 r5 (редактор 5.3б): всё, что правится в окне эфира, — описание, длительность, формат, сцена, доступ к записи (−1 = не показывать), запись, главы, обложка; состояние и что можно — удалить или скрыть */
     const S7 = efState(e, now), rv7 = efVideo(efJ(e.rec, null) || e.rec), [rg7, sn7] = await env.DB.batch([env.DB.prepare('SELECT COUNT(*) n FROM efir_reg WHERE efir_id=?').bind(e.id), env.DB.prepare('SELECT COUNT(DISTINCT k) n FROM efir_seen WHERE efir_id=?').bind(e.id)]), reg7 = ((rg7.results || [])[0] || {}).n | 0, seen7 = ((sn7.results || [])[0] || {}).n | 0, st7 = S7.st === 'live' ? 'live' : S7.st === 'done' ? 'done' : 'soon';
-    return json(req, { ok: true, efir: { id: e.id, title: e.title, short: cf.short || '', start: e.start || 0, host: e.host_cid || 'admin', access: e.tariff || 'all', uids: cf.uids || [], work: cf.work === 0 ? 0 : 1, kind: e.kind, status: e.status, room: cf.room ? 1 : 0,
+    return json(req, { ok: true, efir: { id: e.id, title: e.title, short: cf.short || '', start: e.start || 0, host: e.host_cid || 'admin', access: e.tariff || 'all', uids: cf.uids || [], streams: (cf.access && cf.access.streams) || [], tariffs: (cf.access && cf.access.tariffs) || [], work: cf.work === 0 ? 0 : 1, kind: e.kind, status: e.status, room: cf.room ? 1 : 0,
       about: e.about || '', dur: e.dur || 60, stage: cf.stage ? 1 : 0, stage_url: cf.stage_url || '', rec_days: cf.rec_hide ? -1 : (cf.rec_days || 0), rec: rv7 ? { id: rv7.id || '', url: rv7.url || '', title: cf.rec_title || '' } : null, chapters: efJ(e.chapters, []), cover: e.cover || '',
       state: st7, hide: cf.hide ? 1 : 0, reg: reg7, seen: seen7, ev: cf.ev || null, at_live: e.at_live || null, at_end: e.at_end || null, can_del: ef7CanDel(e, st7, rv7, seen7) ? 1 : 0, can_hide: st7 === 'done' && (rv7 || seen7) ? 1 : 0, kin: env.KINESCOPE_KEY ? 1 : 0 } }, 200, { 'Cache-Control': 'no-store' }) }
   if (path === '/efir/host/cur/save' && req.method === 'POST') { await ef2Ensure(env); const r = await ef7Save(env, req, u, o, W, now); return json(req, r, r.st || (r.ok ? 200 : 400)) }
@@ -4155,7 +4204,7 @@ async function efirHostApi(env, req, path, u, o, W, now) { if (!W.s) return W.mo
       if ((curRoom || want) && now >= (e.start || 0) - 30 * 6e4) { await env.DB.prepare("UPDATE efir SET status='live', at_live=COALESCE(at_live, ?), upd=?, cfg=CASE WHEN at_live IS NULL THEN json_set(COALESCE(cfg,'{}'), '$.rec_offset', 0) ELSE cfg END WHERE id=?").bind(now, now, e.id).run(); efDrop(e.id); await logIt(env, 'efir-room-live', W.uid, e.id + (want ? ' start' : '')); await efPlanStartNow(env, e.id); TGQ.start.push(e.id) } }
     if (!L || L.err) return json(req, { ok: false, err: L ? 'Комната Kinescope не создалась — сохрани эфир ещё раз или напиши Роману' : 'Это эфир-трансляция, не комната' }); return json(req, { ok: true, link: L.host || L.link, admin: L.admin }) }
   if (path === '/efir/host/aud') { const cf = efJ(e.cfg, {}), acc = e.tariff || 'all'; let uids = null;
-    if (acc === 'sel') uids = cf.uids || []; else if (acc === 'open') uids = (await qAll(env.DB.prepare('SELECT DISTINCT uid FROM efir_reg WHERE efir_id=? AND uid>0').bind(e.id))).map(x => +x.uid);
+    if (acc === 'sel') uids = cf.access && Array.isArray(cf.access.streams) && cf.access.streams.length ? await efAudUids(env, e) : cf.uids || []; else if (acc === 'open') uids = (await qAll(env.DB.prepare('SELECT DISTINCT uid FROM efir_reg WHERE efir_id=? AND uid>0').bind(e.id))).map(x => +x.uid);
     const link = acc === 'open' || e.kind === 'open' ? 'https://t.me/' + BOT(env) + '?start=e' + e.id : SITE + '/teach/control/stream?fs=efir&e=' + e.id;
     return json(req, { ok: true, id: e.id, title: e.title, start: e.start || null, kind: e.kind, acc, host: e.host_cid || 'admin', uids, link }) }
   const cfg = efJ(e.cfg, {}), S = efState(e, now), sess = e.kind === 'auto' ? +(o.sess || u.searchParams.get('sess') || S.sess || 0) : 0, sec = Math.max(0, Math.floor((now - (e.kind === 'auto' ? sess : (e.at_live || e.start || now))) / 1000));
@@ -5201,6 +5250,11 @@ async function ev2Streams(env) { let D = null; try { D = await loadData(env) } c
 async function ev2CanAcc(env, A, W) { if (!W || !W.uid) return false; let D = null; try { D = await loadData(env) } catch (e) { return false }
   const r = ((D && D.rows) || []).find(x => x.uid != null && +x.uid === +W.uid); if (!r) return false; const st = String(r.stream || D.stream || ''), S = A.streams || [], T = A.tariffs || [];
   return (!S.length || S.includes(st)) && (!T.length || T.includes(String(r.tar || ''))) }
+/* 28.11: поток из группы GetCourse (id «g<группа>») — по составу группы; поток рейтинга — как раньше */
+async function ev2CanAcc2(env, A, W) { if (!W || !W.uid) return false; const S = A.streams || [], T = A.tariffs || [];
+  if (S.some(x => /^g\d+$/.test(x))) { let M = {}; try { M = (await streamMembers(env)).M || {} } catch (e) {} const m = M[+W.uid] || M[String(W.uid)];
+    if (m && m.st.some(x => S.includes(x)) && (!T.length || T.includes(String(m.tar || '')))) return true }
+  const R = S.filter(x => !/^g\d+$/.test(x)); if (S.length && !R.length) return false; return ev2CanAcc(env, { streams: R, tariffs: T }, W) }
 /* справочник продуктов ev_prod (§3.2): GET — список, POST {id?, title, price, code} — сохранить, {id, del:1} — удалить */
 async function ev2Prod(env, req, o, W) { const now = msNow();
   if (req.method === 'POST') { if (o.del && +o.id) { await env.DB.prepare('UPDATE ev_prod SET del=1, at=? WHERE id=?').bind(now, +o.id).run(); return { ok: true } }
@@ -5710,7 +5764,7 @@ async function ef7Counts(env, ids, now) { const C = {}; if (!ids.length) return 
   for (const x of rg.results || []) (C[x.efir_id] = C[x.efir_id] || {}).reg = x.n; for (const x of wk.results || []) (C[x.efir_id] = C[x.efir_id] || {}).works = x.n;
   for (const x of sn.results || []) Object.assign(C[x.efir_id] = C[x.efir_id] || {}, { seen: x.n, came: x.live }); return C }
 function ef7Row(e, now, C) { const cf = efJ(e.cfg, {}), S = efState(e, now), rv = efVideo(efJ(e.rec, null) || e.rec), c = C[e.id] || {};
-  return { id: e.id, title: e.title, short: cf.short || '', start: e.start || 0, dur: e.dur || 60, state: S.st === 'live' ? 'live' : S.st === 'done' ? 'done' : 'soon', status: e.status, access: ef7Acc(e), uids: (cf.uids || []).length, work: cf.work === 0 ? 0 : 1, room: cf.room ? 1 : 0,
+  return { id: e.id, title: e.title, short: cf.short || '', start: e.start || 0, dur: e.dur || 60, state: S.st === 'live' ? 'live' : S.st === 'done' ? 'done' : 'soon', status: e.status, access: ef7Acc(e), uids: (cf.uids || []).length, streams: (cf.access && cf.access.streams) || [], work: cf.work === 0 ? 0 : 1, room: cf.room ? 1 : 0,
     rec: rv ? 1 : 0, rec_dur: rv && rv.dur ? rv.dur : (e.at_end && e.at_live ? Math.round((e.at_end - e.at_live) / 1000) : null), reg: c.reg | 0, works: c.works | 0, seen: c.seen | 0, came: c.came | 0, at_live: e.at_live || null, can_del: ef7CanDel(e, S.st === 'live' ? 'live' : S.st === 'done' ? 'done' : 'soon', rv, c.seen | 0) ? 1 : 0, can_hide: S.st === 'done' && (rv || (c.seen | 0)) ? 1 : 0, hide: cf.hide ? 1 : 0, rec_hide: cf.rec_hide ? 1 : 0 } }
 /* 08.11 r5 (Роман: «у эфира куратора не могу удалить»): удалить — будущий (запланированный, даже с записавшимися: напоминания отменяются, ученикам ничего не пишем) и прошедший без записи и зрителей;
    прошедший с записью или зрителями — только «Скрыть» (статистика и баллы остаются); идущий — нельзя */
@@ -5731,9 +5785,10 @@ async function ef7Save(env, req, u, o, W, now) { const old = +o.id ? await efGet
   const c0 = old ? efJ(old.cfg, {}) : {}, host = W.adm ? (o.host != null ? String(o.host) : (old ? old.host_cid : '')) : W.cid; if (!W.adm && old && old.host_cid !== W.cid) return { ok: false, err: 'Это эфир другого ведущего', st: 403 };
   const curE = host !== 'admin'; if (curE && !ef7Cur(host)) return { ok: false, err: 'Выбери куратора', st: 400 };
   const acc = ['cur', 'all', 'sel'].includes(o.access) || (o.access === 'amz' && W.adm) ? o.access : old ? old.tariff : (curE ? 'cur' : 'all'); /* 08.11 q2: «Премиум Амазон» — у эфира Романа для учеников (как в старом пульте) */
+  const accIn = Array.isArray(o.streams) && o.streams.length && acc === 'sel' ? 'all' : acc; /* 28.11: доступ «Поток» — список учеников не нужен, tariff='sel' ставится после сохранения */
   /* 08.11 r5 (редактор 5.3б): + описание, длительность, формат (комната / OBS), сцена, доступ к записи (−1 — не показывать), запись, главы, обложка — меняется только переданное */
   const room0 = old ? (c0.room ? 1 : 0) : (curE ? 1 : 0), room = o.room != null ? (+o.room ? 1 : 0) : room0;
-  const P = { id: old ? old.id : 0, title: o.title != null ? o.title : old && old.title, about: o.about != null ? bStr(o.about, 1000) : old ? old.about || '' : '', host, kind: old ? old.kind : 'live', access: acc, status: old ? old.status : 'plan', dur: o.dur != null ? +o.dur || 60 : old ? old.dur : 60, cover: o.cover !== undefined ? (o.cover || null) : old ? old.cover : null,
+  const P = { id: old ? old.id : 0, title: o.title != null ? o.title : old && old.title, about: o.about != null ? bStr(o.about, 1000) : old ? old.about || '' : '', host, kind: old ? old.kind : 'live', access: accIn, status: old ? old.status : 'plan', dur: o.dur != null ? +o.dur || 60 : old ? old.dur : 60, cover: o.cover !== undefined ? (o.cover || null) : old ? old.cover : null,
     video: old && !(room && !room0) ? efJ(old.video, null) || old.video : null, rec: o.rec !== undefined ? o.rec : old ? efJ(old.rec, null) || old.rec : null, chapters: Array.isArray(o.chapters) ? o.chapters : old ? efJ(old.chapters, []) : [],
     cfg: { rec_days: o.rec_days != null ? +o.rec_days : (c0.rec_hide ? -1 : c0.rec_days || 0), stage: o.stage != null ? (o.stage ? 1 : 0) : c0.stage || 0, stage_url: o.stage_url != null ? String(o.stage_url || '') : c0.stage_url || '', work: o.work != null ? (o.work ? 1 : 0) : (c0.work === 0 ? 0 : 1), label: c0.label || 0, room, uids: Array.isArray(o.uids) ? o.uids : (c0.uids || []), lead: c0.lead || null } };
   if (o.start) P.start = +o.start; else if (o.day && o.time) { P.day = o.day; P.time = o.time } else if (old) P.start = old.start;
@@ -5741,6 +5796,11 @@ async function ef7Save(env, req, u, o, W, now) { const old = +o.id ? await efGet
   const r = await efirHostApi(env, new Request(u.origin + '/efir/host/save', { method: 'POST', body: '{}' }), '/efir/host/save', u, P, W, now), j = await r.json();
   if (!j.ok) return Object.assign(j, { st: r.status });
   if (o.short != null) { await env.DB.prepare("UPDATE efir SET cfg=json_set(COALESCE(cfg,'{}'), '$.short', ?) WHERE id=?").bind(bStr(o.short, 24), j.id).run(); efDrop(j.id) }
+  /* 28.11: «Поток»: доступ по потокам и тарифам — tariff='sel' + cfg.access; без streams в запросе прежний доступ по потоку сохраняется (сохранение пересобирает cfg) */
+  { const SS = Array.isArray(o.streams) ? o.streams.map(x => bStr(x, 40)).filter(Boolean).slice(0, 20) : null, TT = Array.isArray(o.tariffs) ? o.tariffs.map(x => bStr(x, 40)).filter(Boolean).slice(0, 10) : [];
+    const keep = !SS && old && old.tariff === 'sel' && c0.access && Array.isArray(c0.access.streams) && c0.access.streams.length && acc === 'sel' ? c0.access : null, A = SS && SS.length ? { streams: SS, tariffs: TT } : keep;
+    if (A) { await env.DB.prepare("UPDATE efir SET tariff='sel', cfg=json_set(COALESCE(cfg,'{}'), '$.access', json(?)) WHERE id=?").bind(JSON.stringify(A), j.id).run(); efDrop(j.id) }
+    else if (SS || (old && c0.access && acc !== 'sel')) { await env.DB.prepare("UPDATE efir SET cfg=json_remove(COALESCE(cfg,'{}'), '$.access') WHERE id=?").bind(j.id).run(); efDrop(j.id) } }
   if (o.cover === undefined && old && old.cover && !/^https:\/\//.test(old.cover)) await env.DB.prepare('UPDATE efir SET cover=? WHERE id=?').bind(old.cover, j.id).run();
   if (o.rec !== undefined) { const rt = o.rec && o.rec.title ? bStr(o.rec.title, 140) : ''; await env.DB.prepare("UPDATE efir SET cfg=" + (rt ? "json_set(COALESCE(cfg,'{}'), '$.rec_title', ?)" : "json_remove(COALESCE(cfg,'{}'), '$.rec_title')") + " WHERE id=?").bind(...(rt ? [rt, j.id] : [j.id])).run(); efDrop(j.id) }
   if (!old && curE) { try { j.pulled = await ef7Pull(env, host, j.id, now) } catch (x) {} }
