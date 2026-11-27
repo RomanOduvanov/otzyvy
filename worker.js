@@ -687,7 +687,7 @@ async function gcExport(env, kind, from, to, host = GC_HOST, key = env.GC_KEY, t
 /* ---------- 28.11 (Роман): потоки — отдельные продукты. Рассылки и эфиры выбирают поток (и тариф внутри него).
    Поток 2.0 — из рейтинга (D.rows). Остальные — группы GetCourse с названием «<версия> — Закрытая группа …» или «<версия> — Поток …»: новый поток подхватывается сам, как только в GetCourse появится такая группа.
    Тариф ученика нового потока — группа той же версии «<версия> — Базовый / Премиум / Премиум Амазон». Состав групп — выгрузкой GetCourse раз в сутки (крон :45), «Обновить» в пульте — сразу. ---------- */
-const STREAM_RE = /^\s*(\d+\.\d+)\s*[—–-]\s*(Закрытая группа|Поток)\b/i, TAR_RE = /^\s*(\d+\.\d+)\s*[—–-]\s*(Базовый|Премиум Амазон|Премиум)\s*$/i, TAR_ORD = ['Премиум Амазон', 'Премиум', 'Базовый'];
+const STREAM_RE = /^\s*(\d+\.\d+)\s*[—–-]\s*(Закрытая группа|Поток)(?=\s|$)/i, TAR_RE = /^\s*(\d+\.\d+)\s*[—–-]\s*(Базовый|Премиум Амазон|Премиум)\s*$/i, TAR_ORD = ['Премиум Амазон', 'Премиум', 'Базовый'];
 async function gcGroups(env, B, force) { const c = await kvGet(env, 'gc_groups'); if (c && !force && Date.now() - c.at < 864e5) return c.L;
   if (!env.GC_KEY) return (c && c.L) || []; const j = await gcCall(env, GC_HOST, GC_HOST + '/pl/api/account/groups?key=' + encodeURIComponent(env.GC_KEY), B); if (!j) return (c && c.L) || [];
   const raw = Array.isArray(j.info) ? j.info : Array.isArray(j.result) ? j.result : Array.isArray(j) ? j : (j.info && Array.isArray(j.info.items)) ? j.info.items : [];
