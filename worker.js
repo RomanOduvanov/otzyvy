@@ -507,7 +507,9 @@ async function bizMessage(env, m, edited) {
   if (!out) { const w0 = await env.DB.prepare('SELECT since FROM cwait WHERE cid=? AND chat=?').bind(row.cid, chat).first();
     if (!w0 && isAck(m)) { await logIt(env, 'cw-ack', st.uid, row.cid); return }
     if (!w0) { await env.DB.prepare('INSERT OR IGNORE INTO cwait (cid, chat, uid, since) VALUES (?,?,?,?)').bind(row.cid, chat, st.uid, t).run(); await logIt(env, 'cw-new', st.uid, row.cid + ' ' + t) } return }
-  const w = await env.DB.prepare('SELECT * FROM cwait WHERE cid=? AND chat=?').bind(row.cid, chat).first(); if (!w) return;
+  const w = await env.DB.prepare('SELECT * FROM cwait WHERE cid=? AND chat=?').bind(row.cid, chat).first();
+  /* 28.11 (куратор: «ответил ученику, а пульт показывает, будто не ответил»): ответ в Telegram снимает и ожидание в чате платформы, и наоборот */
+  if (st && st.uid) await env.DB.prepare("DELETE FROM cwait WHERE cid=? AND uid=? AND chat LIKE 'app%'").bind(row.cid, st.uid).run(); if (!w) return;
   const ws = workSec(w.since, t, await curHours(env, row.cid));
   await env.DB.batch([env.DB.prepare('INSERT INTO cresp (cid, chat, uid, asked, answered, sec, wsec, day) VALUES (?,?,?,?,?,?,?,?)').bind(row.cid, chat, st.uid, w.since, t, t - w.since, ws, dayStr(new Date(t * 1000))),
     env.DB.prepare('DELETE FROM cwait WHERE cid=? AND chat=?').bind(row.cid, chat)]); await logIt(env, 'cw-ans', st.uid, row.cid + ' ' + (t - w.since) + 's' + (edited ? ' edit' : '') + (m.voice ? ' voice' : m.sticker ? ' sticker' : m.photo ? ' photo' : m.video_note ? ' circle' : '')) }
@@ -1724,6 +1726,7 @@ async function appApi(env, req, path) {
   if (path === '/app/api/ai/bc' && req.method === 'POST') { const o = await req.json().catch(() => ({})); const cc = appScope(s, o.c), A = await curAlerts(env, cc), D = await loadData(env);
     const goal = String(o.goal || '').trim().slice(0, 600), draft = String(o.draft || '').trim().slice(0, 3000);
     const user = (draft ? 'Улучши черновик куратора: сделай живее, короче и понятнее, сохрани смысл и все факты. Черновик:\n' + draft : 'Напиши сообщение-рассылку.') + (goal ? '\nЗадача куратора: ' + goal : draft ? '' : '\nЗадачи нет — напиши мягкое сообщение, чтобы вернуть учеников к урокам и ДЗ.')
+      + '\n\nАвтор сообщения: ' + (s.role === 'admin' ? 'Роман Одуванов, мужчина' : (((CURATORS.find(x => x.id === s.cid) || {}).full || 'куратор') + ', мужчина')) + ' — о себе пиши в мужском роде.'
       + '\n\n' + audInfo(A, o.aud, o.uids, D.total_lessons) + (o.mail ? '\n\nСообщение уйдёт и письмом. Первой строкой напиши тему письма в формате «Тема: …» (до 60 символов, без кавычек и эмодзи, цепляет и понятна без письма), затем пустая строка и текст сообщения.' : '\n\nВерни только текст сообщения.');
     /* 04.11 (Роман): одно задание для ИИ — и тема письма, и текст. Пустой ответ (бывает в режиме «с темой») — до 2 повторов */
     let txt = '', subj = null, raw = '';
@@ -2227,7 +2230,8 @@ async function chatSend(env, o) { const at = msNow(), sec = at / 1000 | 0;
   if (o.file) await env.DB.prepare('UPDATE bank_file SET ref=? WHERE id=?').bind(r.id, o.file).run();
   const w = o.cid && o.dir !== 'sys' && !o.noWait ? await env.DB.prepare('SELECT since FROM cwait WHERE cid=? AND chat=?').bind(o.cid, CW(o.uid)).first() : null;
   if (o.dir === 'in' && o.cid && !w && !isAck({ text: o.text, photo: o.file ? [1] : null })) await env.DB.prepare('INSERT OR IGNORE INTO cwait (cid, chat, uid, since) VALUES (?,?,?,?)').bind(o.cid, CW(o.uid), o.uid, sec).run();
-  if (o.dir === 'out' && w) { const q = [env.DB.prepare('DELETE FROM cwait WHERE cid=? AND chat=?').bind(o.cid, CW(o.uid))];
+  if (o.dir === 'out' && o.cid && o.byCur && !w) await env.DB.prepare('DELETE FROM cwait WHERE cid=? AND uid=?').bind(o.cid, o.uid).run(); /* 28.11: ответ в чате платформы снимает и ожидание из Telegram-лички */
+  if (o.dir === 'out' && w) { const q = [env.DB.prepare('DELETE FROM cwait WHERE cid=? AND chat=?').bind(o.cid, CW(o.uid)), env.DB.prepare('DELETE FROM cwait WHERE cid=? AND uid=?').bind(o.cid, o.uid)];
     if (o.byCur) q.push(env.DB.prepare('INSERT INTO cresp (cid, chat, uid, asked, answered, sec, wsec, day) VALUES (?,?,?,?,?,?,?,?)').bind(o.cid, CW(o.uid), o.uid, w.since, sec, sec - w.since, workSec(w.since, sec, await curHours(env, o.cid)), dayStr()));
     else q.push(env.DB.prepare('INSERT INTO cack (cid, chat, uid, kind, since, at) VALUES (?,?,?,?,?,?)').bind(o.cid, CW(o.uid), o.uid, 'admin', w.since, sec));
     await env.DB.batch(q) }
@@ -2541,7 +2545,7 @@ async function chatApi(env, req, path) { const u = new URL(req.url); await bksSt
     if (!chat) return json(req, { ok: false, err: 'Нет диалога' }, 400);
     const w = adm ? await env.DB.prepare('SELECT * FROM cwait WHERE chat=?').bind(chat).first() : await env.DB.prepare('SELECT * FROM cwait WHERE cid=? AND chat=?').bind(W.s.cid, chat).first();
     if (!w) return json(req, { ok: true, gone: 1 });
-    await env.DB.batch([env.DB.prepare('DELETE FROM cwait WHERE cid=? AND chat=?').bind(w.cid, w.chat), env.DB.prepare('INSERT INTO cack (cid, chat, uid, kind, since, at) VALUES (?,?,?,?,?,?)').bind(w.cid, w.chat, w.uid, 'done', w.since, Date.now() / 1000 | 0)]);
+    await env.DB.batch([env.DB.prepare('DELETE FROM cwait WHERE cid=? AND chat=?').bind(w.cid, w.chat), env.DB.prepare('DELETE FROM cwait WHERE cid=? AND uid=?').bind(w.cid, w.uid || -1), env.DB.prepare('INSERT INTO cack (cid, chat, uid, kind, since, at) VALUES (?,?,?,?,?,?)').bind(w.cid, w.chat, w.uid, 'done', w.since, Date.now() / 1000 | 0)]);
     await logIt(env, 'cw-done', w.uid || 0, w.cid + ' ' + w.chat); return json(req, { ok: true }) }
   if (path === '/chat/dialogs') { if (!W.s) return json(req, { ok: false, err: 'Только для кураторов' }, 403); const s = W.s, adm = s.role === 'admin', f = u.searchParams.get('f') === 'wait' ? 'wait' : 'all';
     const [sr, lr, ur, wr, tr] = await env.DB.batch([adm ? env.DB.prepare('SELECT uid, curator, name FROM student WHERE uid IN (SELECT DISTINCT uid FROM chat_msg) OR curator IS NOT NULL') : env.DB.prepare('SELECT uid, curator, name FROM student WHERE curator=?').bind(s.cid),
@@ -2810,7 +2814,9 @@ async function todayBase0(env, cid) {
 async function todayOut(env, cid) { const B = await todayBase(env, cid); await sigAckEnsure(env);
   const A = {}; for (const a of ((await env.DB.prepare('SELECT uid, k, until, at, sv FROM sig_ack WHERE cid=?').bind(cid).all()).results || [])) A[a.uid + ':' + a.k] = a;
   const now = msNow(), items = [], done = [], prim = L => L.slice().sort((a, b) => SIG_ORD[a.k] - SIG_ORD[b.k])[0].k;
-  for (const it of B.items) { let ack = null; const sig = it.sig.map(s => { const a = A[it.uid + ':' + s.k], off = !!a && (a.until > 0 ? a.until > now : a.sv === s.sv); if (off && (!ack || a.at > ack.at)) ack = { at: a.at, until: a.until }; return off ? Object.assign({ off: 1 }, s) : s });
+  /* 28.11 (куратор: «пометил обработано — после обновления снова всё на месте»): «обработано» снимает ученика целиком на 3 дня; вернуть может только новое сообщение (wait) или новая оценка (rate) */
+  const LA = {}; for (const k in A) { const a = A[k]; if (!(a.until > 0) && a.at) LA[a.uid] = Math.max(LA[a.uid] || 0, a.at) }
+  for (const it of B.items) { let ack = null; const sig = it.sig.map(s => { const a = A[it.uid + ':' + s.k], soft = s.k !== 'wait' && s.k !== 'rate' && LA[it.uid] && now - LA[it.uid] < 72 * 36e5, off = soft || (!!a && (a.until > 0 ? a.until > now : a.sv === s.sv)); if (off) { const at0 = a ? a.at : LA[it.uid], un0 = a ? a.until : 0; if (!ack || at0 > ack.at) ack = { at: at0, until: un0 } } return off ? Object.assign({ off: 1 }, s) : s });
     const on = sig.filter(s => !s.off), k = prim(on.length ? on : sig), o = Object.assign({}, it, { sig, k, why: sigWhy(it, k) }); if (on.length) items.push(o); else done.push(Object.assign(o, { ack })) }
   const ord = (a, b) => SIG_ORD[a.k] - SIG_ORD[b.k] || (a.k === 'wait' ? (a.sig[0].since || 0) - (b.sig[0].since || 0) : 0) || b.risk - a.risk;
   items.sort(ord); done.sort((a, b) => ((b.ack || {}).at || 0) - ((a.ack || {}).at || 0));
@@ -2818,11 +2824,13 @@ async function todayOut(env, cid) { const B = await todayBase(env, cid); await s
   return { at: B.at, n: B.n, total: B.total, items, done, hw: B.hw, drafts } }
 const AI_BC_SYS = 'Ты помогаешь куратору онлайн-школы OduvanovSchool (поток «AI-креатор 2.0»: дизайн карточек для маркетплейсов с помощью нейросетей) писать сообщения ученикам в Telegram от имени куратора. '
   + 'Пиши по-русски, на «ты», тепло и по делу, как живой человек: без канцелярита, без давления и чувства вины, без воды. 2–6 коротких предложений, можно 1–2 уместных эмодзи. Без markdown, хэштегов и кавычек вокруг текста. '
-  + 'Можно обратиться по имени через {имя} — при отправке туда подставится имя каждого ученика. Не выдумывай факты: даты, эфиры, скидки, ссылки, призы — только если они есть в задаче куратора. В конце — один простой шаг, который можно сделать прямо сейчас.';
+  + 'Можно обратиться по имени через {имя} — при отправке туда подставится имя каждого ученика. Не выдумывай факты: даты, эфиры, скидки, ссылки, призы — только если они есть в задаче куратора. В конце — один простой шаг, который можно сделать прямо сейчас. '
+  /* 28.11 (куратор: «ИИ путает пол ученика и мой пол») */
+  + 'Пол учеников неизвестен: пиши так, чтобы текст подходил и парню, и девушке, — без родовых окончаний у ученика (не «сделал/сделала», «готов/готова», «рад видеть тебя вернувшимся»), через настоящее и будущее время и безличные обороты («получилось?», «успеешь», «важно сдать»). Пол автора указан в задании — о себе пиши строго в этом роде.';
 async function aiText(env, sys, user, max) { if (!env.ANTHROPIC_API_KEY) return { err: 'ИИ не подключён' };
   const { r, j } = await aiFetch(env, JSON.stringify({ model: AI_MODEL(env), max_tokens: max || 600, system: sys, messages: [{ role: 'user', content: user }] }));
   if (!r || !r.ok) return { err: 'Нейросеть не ответила — попробуй ещё раз' }; return { text: (((j && j.content) || []).find(x => x.type === 'text') || {}).text || '' } }
-const audInfo = (A, aud, uids, total) => { const L = x => x.slice(0, 12).map(s => '— ' + firstName(s.name) + (s.days != null ? ', не заходил ' + s.days + ' дн.' : ', ни разу не заходил') + (s.lessons != null ? ', уроков ' + s.lessons + (total ? ' из ' + total : '') : '') + (s.hw != null ? ', ДЗ ' + s.hw : '')).join('\n');
+const audInfo = (A, aud, uids, total) => { const L = x => x.slice(0, 12).map(s => '— ' + firstName(s.name) + (s.days != null ? ', без заходов ' + s.days + ' дн.' : ', заходов ещё не было') + (s.lessons != null ? ', уроков ' + s.lessons + (total ? ' из ' + total : '') : '') + (s.hw != null ? ', ДЗ ' + s.hw : '')).join('\n');
   if (aud === 'idle') return 'Кому: ученики, которые не заходили в кабинет 5+ дней (' + A.idle.length + ' чел.):\n' + L(A.idle);
   if (aud === 'stall') return 'Кому: ученики, которые заходят, но за неделю не сдали ни одного ДЗ и не набрали баллов в рейтинге (' + A.stall.length + ' чел.):\n' + L(A.stall);
   if (aud === 'sel') { const S = new Set((uids || []).map(Number)), X = A.idle.concat(A.stall).filter(s => S.has(+s.uid)); return 'Кому: выбранные куратором ученики (' + S.size + ' чел.)' + (X.length ? ':\n' + L(X) : '') }
