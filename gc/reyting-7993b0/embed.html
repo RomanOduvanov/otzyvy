@@ -368,8 +368,10 @@ FS.shareCard=async function(D,r,o){
  return await new Promise(ok=>c.toBlob(ok,'image/jpeg',.92));
 };
 
-const A='../awards/',RATING='https://oduvanovroman.getcourse.ru/teach/control/stream/view/id/935952152';
+const A='../awards/';let RATING='https://oduvanovroman.getcourse.ru/teach/control/stream/view/id/935952152';
 FS.data().then(async D=>{
+ /* 29.11: «Открыть рейтинг потока» — на страницу рейтинга своего потока (закрытая группа, январь) */
+ const RP={935980906:935980908,936058817:936058819}[D.course&&D.course.id];if(RP)RATING=RATING.replace(/\d+$/,RP);
  const u=FS.uid();let r=null;if(u){const h=D.fh;r=D.rows.find(x=>x.h===h)||null}
  FS.me(document.getElementById('me'),D,r,{awards:A,link:RATING,target:'_top'});
  FS.tariff(document.getElementById('tc'),r);
