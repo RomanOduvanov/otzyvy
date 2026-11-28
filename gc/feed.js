@@ -273,10 +273,21 @@
   var RAW = {}, STARTED = {}, READY = false, RDYres, RDY = new Promise(function (r) { RDYres = r }), CK = 'fdC2:' + U + ':';
   function saveC(tab) { try { sessionStorage.setItem(CK + tab, JSON.stringify({ t: Date.now(), cap: !!(RAW[tab] && RAW[tab].capped), a: RAW[tab] })) } catch (e) {} }
   function readC(tab) { try { var j = JSON.parse(sessionStorage.getItem(CK + tab) || 'null'); if (j && j.a && Date.now() - j.t < 30 * 6e4) { j.a.capped = j.cap; RAW[tab] = j.a } } catch (e) {} }
-  function apply(tab) { var A = RAW[tab]; if (!A) return; L[tab] = mine(A).map(function (x) { x.k = kindOf(x); x.src = tab; return x }); if (tab === 'q') L.q.sort(function (a, b) { return (a.at || 0) - (b.at || 0) }); CAP[tab] = !!A.capped && tab !== 'q' }
+  /* 29.11 (Роман: «проверенные ДЗ возвращаются обратно или исчезают сами»): лента GetCourse и кэш отстают от решения куратора — помним решения (здесь + сервер /cur/hwdec, общий для сайта и пульта).
+     Решение действует, пока ученик не прислал ответ заново (время ответа позже решения). Принятые/возвращённые держим во вкладках «Принято»/«На доработке», пока GetCourse их не покажет */
+  var DK = 'fdDec:' + U, DEC = {}, LOC = {};
+  try { var d0 = JSON.parse(localStorage.getItem(DK) || '{}'); Object.keys(d0).forEach(function (k) { if (d0[k] && d0[k].at > Date.now() - 3 * 864e5) DEC[k] = d0[k] }) } catch (e) {}
+  function decSave() { try { localStorage.setItem(DK, JSON.stringify(DEC)) } catch (e) {} }
+  function decOf(x) { var d = DEC[x.id]; return d && d.at + 120e3 > (x.at || 0) ? d : null }
+  function decSrv(A) { var ids = A.filter(function (x) { return x.k === 'hw' }).map(function (x) { return x.id }), ch = []; for (var i = 0; i < ids.length; i += 300) ch.push(ids.slice(i, i + 300));
+    return Promise.all(ch.map(function (c) { return K.api('staff', '/cur/hwdec?ids=' + c.join(',')) })).then(function (R2) { var ch2 = 0; R2.forEach(function (j) { if (j && j.dec) Object.keys(j.dec).forEach(function (k) { var v = j.dec[k]; if (v && (!DEC[k] || DEC[k].at < v.at)) { DEC[k] = v; ch2++ } }) }); if (ch2) { decSave(); ['q', 'rw', 'ok'].forEach(apply); render() } }).catch(function () {}) }
+  function apply(tab) { var A = RAW[tab]; if (!A) return; L[tab] = mine(A).map(function (x) { x.k = kindOf(x); x.src = tab; return x }); if (tab === 'q') L.q.sort(function (a, b) { return (a.at || 0) - (b.at || 0) }); CAP[tab] = !!A.capped && tab !== 'q';
+    if (tab === 'q') L.q = L.q.filter(function (x) { return !decOf(x) });
+    else { var want = tab, has = {}; L[tab] = L[tab].filter(function (x) { var d = decOf(x); has[x.id] = 1; return !d || d.st === want });
+      Object.keys(LOC).forEach(function (k) { var x = LOC[k], d = DEC[k]; if (d && d.st === want && !has[k]) { x.src = want; L[tab].unshift(x) } }) } }
   function load(tab) { if (STARTED[tab]) return STARTED[tab]; var hasC = !!RAW[tab]; LOADED[tab] = false;
     return STARTED[tab] = feed(FILT[tab], function (A, done) { if (hasC && !done) return; RAW[tab] = A; if (done) { LOADED[tab] = true; saveC(tab) } if (!READY) return; apply(tab); if (tab === TAB || tab === 'q' || TAB === 'a' || done) render() })
-      .then(function () { return RDY }).then(function () { if (tab === 'q') qPush(); if (tab === 'ok') return pts(L.ok) }).catch(function (e) { LOADED[tab] = true; RDY.then(function () { var ff = box && box.querySelector('.fd-feed'); if (tab === TAB && ff) ff.innerHTML = '<div class="fd-c"><div class="fd-empty">' + (e === 'noaccess' || e === 403 ? 'GetCourse не показывает этому входу ленту ответов. Нужны права куратора.' : 'Не получилось загрузить работы. Обнови страницу.') + '</div></div>' }) }) }
+      .then(function () { return RDY }).then(function () { if (tab === 'q') return decSrv(L.q).then(qPush); if (tab === 'ok') return pts(L.ok) }).catch(function (e) { LOADED[tab] = true; RDY.then(function () { var ff = box && box.querySelector('.fd-feed'); if (tab === TAB && ff) ff.innerHTML = '<div class="fd-c"><div class="fd-empty">' + (e === 'noaccess' || e === 403 ? 'GetCourse не показывает этому входу ленту ответов. Нужны права куратора.' : 'Не получилось загрузить работы. Обнови страницу.') + '</div></div>' }) }) }
   function need(t) { return t === 'a' ? Promise.all([load('q'), load('rw'), load('ok')]) : t === 'q' || t === 'rw' || t === 'ok' ? load(t) : Promise.resolve() }
   function pts(A) { var ids = A.filter(function (x) { return x.k === 'hw' }).map(function (x) { return x.id }); if (!ids.length) return;
     var ch = []; for (var i = 0; i < ids.length; i += 200) ch.push(ids.slice(i, i + 200));
@@ -290,6 +301,7 @@
     [].forEach.call(c.querySelectorAll('.fd-act button, .fd-rec button'), function (b) { b.disabled = true }); msg.className = 'fd-msg'; msg.textContent = vr ? 'Загружаем голосовое…' : 'Сохраняем в GetCourse…';
     var hc = vr ? upload(vr).then(function (h) { msg.textContent = 'Сохраняем в GetCourse…'; return h }) : Promise.resolve(null), bot = cm + (vr ? (cm ? '\n\n' : '') + '🎙 Голосовой комментарий (' + mmss(vr.sec) + ') — послушай на странице урока' : '');
     return hc.then(function (h) { return gcSave(x, kind === 'ok' ? 'accept' : 'decline', cm, h) }).then(function () { return log(x, kind, bot).catch(function () {}) }).then(function () { var p = st(x);
+      DEC[x.id] = { st: kind === 'ok' ? 'ok' : 'rw', at: Date.now() }; LOC[x.id] = x; decSave(); L.rw = L.rw.filter(function (y) { return y.id !== x.id }); L.ok = L.ok.filter(function (y) { return y.id !== x.id });
       L.q = L.q.filter(function (y) { return y.id !== x.id }); delete CC[x.id]; if (RAW.q) { var cq = RAW.q.capped; RAW.q = RAW.q.filter(function (y) { return y.id !== x.id }); RAW.q.capped = cq; saveC('q') } delete SEL[x.id]; delete REC[x.id];
       if (kind === 'ok') { SP[x.id] = { pts: tot(p), x2: p.x2 ? 1 : 0, base: p.base, at: Date.now(), acc_at: Date.now(), by: ME && ME.who || (ROLE === 'admin' ? 'Роман' : 'Куратор') }; delete PT[x.id]; x.src = 'ok'; L.ok.unshift(x) } else { x.src = 'rw'; L.rw.unshift(x) }
       TODAY = (TODAY || 0) + 1; qPush(); if (kind === 'rw') TODRW = (TODRW || 0) + 1; c.classList.add('done'); msg.className = 'fd-msg g'; msg.textContent = kind === 'ok' ? 'Принято, ученику ушло сообщение в бот.' : 'Вернул на доработку.'; setTimeout(render, 900); return true })
