@@ -697,12 +697,14 @@ async function gcGroups(env, B, force) { const c = await kvGet(env, 'gc_groups')
   if (!L.length) { await logIt(env, 'streams-err', 0, 'groups: ' + JSON.stringify(j).slice(0, 300)); await kvPut(env, 'gc_groups', JSON.stringify({ at: Date.now() - 864e5 + 6 * 36e5, L: (c && c.L) || [] })); return (c && c.L) || [] } /* не дёргать GetCourse каждую минуту при ошибке — повтор через 6 ч */
   await kvPut(env, 'gc_groups', JSON.stringify({ at: Date.now(), L })); return L }
 async function streamsCfg(env, B) { const G = await gcGroups(env, B), out = { streams: [], tars: {} };
-  for (const g of G) { let m = g.name.match(STREAM_RE); if (m) { out.streams.push({ id: 'g' + g.id, gid: g.id, ver: m[1], name: g.name.replace(/^\s*\d+\.\d+\s*[—–-]\s*/, '').trim(), full: g.name }); continue }
+  /* 28.11: тариф конкретного потока — группа «<название потока> · Базовый / Премиум / Премиум Амазон» (январский поток 11.01); у потока без своих групп — тарифы версии */
+  for (const g of G) { const m2 = g.name.match(/^(.+?)\s*·\s*(Базовый|Премиум Амазон|Премиум)\s*$/i); if (m2) { const t = TAR_ORD.find(x => x.toLowerCase() === m2[2].toLowerCase()) || m2[2]; (out.stars = out.stars || {})[m2[1].trim()] = (out.stars[m2[1].trim()] || []).concat([{ gid: g.id, tar: t }]); continue }
+    let m = g.name.match(STREAM_RE); if (m) { out.streams.push({ id: 'g' + g.id, gid: g.id, ver: m[1], name: g.name.replace(/^\s*\d+\.\d+\s*[—–-]\s*/, '').trim(), full: g.name }); continue }
     m = g.name.match(TAR_RE); if (m) { const t = TAR_ORD.find(x => x.toLowerCase() === m[2].toLowerCase()) || m[2]; (out.tars[m[1]] = out.tars[m[1]] || []).push({ gid: g.id, tar: t }) } }
   return out }
 /* одна выгрузка за запуск: сначала то, что не обновлялось дольше суток (или сброшено кнопкой «Обновить») */
 async function streamsJob(env, B, force) { B = B || budget(8); if (!env.GC_KEY) return { skip: 'nokey' }; await ensure(env);
-  const C = await streamsCfg(env, B), need = []; for (const st of C.streams) { need.push(st.gid); for (const t of C.tars[st.ver] || []) need.push(t.gid) }
+  const C = await streamsCfg(env, B), need = []; for (const st of C.streams) { need.push(st.gid); for (const t of stTars(C, st)) need.push(t.gid) }
   const uniq = [...new Set(need)]; if (!uniq.length) return { none: 1 }; const today = dayStr(), stamps = (await kvGet(env, 'grp_day')) || {};
   const gid = uniq.find(g => (force || stamps[g] !== today) && !stamps['busy' + g]) || uniq.find(g => stamps[g] !== today); if (!gid) return { fresh: uniq.length };
   const info = await gcExportStep(env, 'grp' + gid, 'groups/' + gid + '/users', '2020-01-01', today, GC_HOST, env.GC_KEY, B, 3); if (!info) return { pending: gid };
@@ -719,8 +721,9 @@ async function streamsJob(env, B, force) { B = B || budget(8); if (!env.GC_KEY) 
 async function streamMembers(env) { return memo(env, 'strm', 120, async () => { const C = await streamsCfg(env), M = {}; let rows = []; try { rows = await qAll(env.DB.prepare('SELECT gid, uid FROM grp_member')) } catch (e) { return { C, M } }
   const byG = {}; for (const r of rows) (byG[r.gid] = byG[r.gid] || new Set()).add(+r.uid);
   for (const st of C.streams) for (const uid of byG[st.gid] || []) { const m = M[uid] = M[uid] || { st: [], tar: null }; m.st.push(st.id);
-    if (!m.tar) for (const t of TAR_ORD) { const g = (C.tars[st.ver] || []).find(x => x.tar === t); if (g && byG[g.gid] && byG[g.gid].has(uid)) { m.tar = t; break } } }
+    if (!m.tar) for (const t of TAR_ORD) { const g = stTars(C, st).find(x => x.tar === t); if (g && byG[g.gid] && byG[g.gid].has(uid)) { m.tar = t; break } } }
   return { C, M } }) }
+const stTars = (C, st) => (C.stars && C.stars[st.full] && C.stars[st.full].length) ? C.stars[st.full] : (C.tars[st.ver] || []);
 const ratingStreamId = D => String((D && (D.stream || (D.course && D.course.stream))) || '2.0');
 async function streamsList(env) { let D = null; try { D = await loadData(env) } catch (e) {} const { C, M } = await streamMembers(env), rid = ratingStreamId(D), cnt = {}, tars = {};
   for (const uid in M) for (const id of M[uid].st) { cnt[id] = (cnt[id] || 0) + 1; if (M[uid].tar) (tars[id] = tars[id] || new Set()).add(M[uid].tar) }
