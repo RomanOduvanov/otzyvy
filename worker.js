@@ -155,14 +155,28 @@ function demoReport(freq) { const N = [1, 2, 3, 7].includes(freq) ? freq : 7, en
 
 /* ---------- данные рейтинга и снимки ---------- */
 let RC = null; /* кэш рейтинга в памяти изолята, 60 с */
-async function loadData(env) { if (RC && Date.now() - RC.at < 60e3) return RC.D;
+/* 29.11 (Роман: рейтинг закрытой группы): у каждого потока свой рейтинг — kv 'rating' (поток 2.0) и 'rating:<s>' (gamify.py --stream s → /rating/put?s=s).
+   loadData(env) — рейтинг 2.0 (как раньше, для общих списков); loadData(env, uid) — рейтинг потока, где учится этот ученик (нет ни в одном — 2.0) */
+const RSTREAMS = ['zg']; let RCS = {};
+async function loadStream(env, s) { const c = RCS[s]; if (c && Date.now() - c.at < 60e3) return c.D; let row = null; try { row = await env.DB.prepare('SELECT v FROM kv WHERE k=?').bind('rating:' + s).first() } catch (e) {}
+  const D = row && row.v ? JSON.parse(row.v) : null; RCS[s] = { at: Date.now(), D }; return D }
+async function loadData(env, uid) { const D = await loadData0(env); if (uid == null || uid === '' || !D) return D; const has = X => !!(X && X.rows && X.rows.some(x => x.uid != null && String(x.uid) === String(uid)));
+  if (has(D)) return D; for (const s of RSTREAMS) { let Z = null; try { Z = await loadStream(env, s) } catch (e) {} if (has(Z)) return Z } return D }
+async function loadAll(env) { const L = []; try { L.push(await loadData0(env)) } catch (e) {} for (const s of RSTREAMS) { try { const Z = await loadStream(env, s); if (Z) L.push(Z) } catch (e) {} } return L }
+/* списки команды (пульт, рассылки, сводки): строки всех потоков вместе, у строк других потоков _z=1 (поток 2.0 — первым; места/«total» — каждого своего потока) */
+async function loadMerged(env) { const L = await loadAll(env), B = L[0]; if (!B || L.length < 2) return B; const seen = new Set(B.rows.map(r => String(r.uid))), rows = B.rows.slice(), hm = (B.hw_multi || []).slice();
+  for (const Z of L.slice(1)) { for (const r of Z.rows || []) if (r.uid != null && !seen.has(String(r.uid))) { seen.add(String(r.uid)); rows.push(Object.assign({}, r, { _z: 1 })) } hm.push(...(Z.hw_multi || [])) }
+  return Object.assign({}, B, { rows, hw_multi: hm }) }
+async function loadData0(env) { if (RC && Date.now() - RC.at < 60e3) return RC.D;
   let row = null; try { row = await env.DB.prepare("SELECT v FROM kv WHERE k='rating'").first() } catch (e) {}
   if (row && row.v) { const D = JSON.parse(row.v); RC = { at: Date.now(), D }; return D }
   if (env && env.DATA_URL === 'off') throw new Error('нет рейтинга: gamify.py ещё не загрузил его на сервер (/rating/put)');
   const r = await fetch(((env && env.DATA_URL) || DATA_URL) + '?t=' + Date.now()); if (!r.ok) throw new Error('data.json ' + r.status); const D = await r.json(); RC = { at: Date.now(), D }; return D }
 /* рейтинг для вошедшего ученика (CODE-04): без uid, h с серверной солью, срок доступа (acc) — только в своей строке; часы на платформе — внутри */
-async function ratingFor(env, me, forU) {
-  const D = await loadData(env), priv = !!(D.rows.length && D.rows[0].uid != null), oldMe = priv ? null : await hashUid(me);
+/* 29.11: s — поток страницы рейтинга (#…&s=zg у iframe закрытой группы): ученик всегда видит свой поток, команда — поток страницы */
+async function ratingFor(env, me, forU, sq) {
+  const D0 = await loadData(env, me), stf = String(env.ADMIN_UIDS || '499631257').split(/[\s,]+/).includes(String(me)) || !!CURATORS.find(c => c.uid === +me) || isStaffUid(env, me);
+  const D = sq && RSTREAMS.includes(sq) && stf ? (await loadStream(env, sq)) || D0 : D0, priv = !!(D.rows.length && D.rows[0].uid != null), oldMe = priv ? null : await hashUid(me);
   const T = {}; if (priv) for (const r of ((await env.DB.prepare('SELECT uid, SUM(site) s, SUM(video) v FROM time GROUP BY uid').all()).results || [])) T[String(r.uid)] = [r.s | 0, r.v | 0];
   const adm = String(env.ADMIN_UIDS || '499631257').split(/[\s,]+/).includes(String(me)), rows = [], hours = {}, ids = {}, cc = !adm && CURATORS.find(c => c.uid === +me), mine = {};
   if (cc && priv) for (const s of ((await env.DB.prepare('SELECT uid FROM student WHERE curator=?').bind(cc.id).all()).results || [])) mine[String(s.uid)] = 1;
@@ -181,7 +195,7 @@ async function timeSum(env, uid, from, to) { const r = await env.DB.prepare('SEL
 
 /* ---------- отчёт ---------- */
 async function buildReport(env, uid, opts = {}) {
-  const D = opts.D || await loadData(env);
+  const D = opts.D || await loadData(env, uid);
   const h = await hashUid(uid); const r = D.rows.find(x => x.h === h);
   const p = opts.p || await env.DB.prepare('SELECT * FROM parent WHERE uid=?').bind(uid).first() || {};
   const N = Math.max(1, Math.min(7, opts.freq || p.freq || 7));
@@ -893,7 +907,8 @@ const APP = {
       if (path === '/rating/put' && req.method === 'POST') { if (!same(u.searchParams.get('k'), await ratingKey(env)) && !(await ghOk(env, req))) return json(req, { ok: false }, 403);
         const t = await req.text(); if (t.length > 1.5e6) return json(req, { ok: false, err: 'big' }, 413); let D; try { D = JSON.parse(t) } catch (e) { return json(req, { ok: false, err: 'json' }, 400) }
         if (!D || !Array.isArray(D.rows) || !D.rows.length || D.rows.some(r => !okUid(r.uid) || !r.h)) return json(req, { ok: false, err: 'rows: нужны uid и h в каждой строке' }, 400);
-        await kvPut(env, 'rating', t); await kvPut(env, 'rating_at', new Date().toISOString()); RC = null; await logIt(env, 'rating-put', 0, D.rows.length + ' rows'); return json(req, { ok: true, rows: D.rows.length }) }
+        const rs = u.searchParams.get('s') || ''; if (rs && !RSTREAMS.includes(rs)) return json(req, { ok: false, err: 'поток ' + rs + ' не подключён (RSTREAMS)' }, 400);
+        await kvPut(env, rs ? 'rating:' + rs : 'rating', t); await kvPut(env, rs ? 'rating_at:' + rs : 'rating_at', new Date().toISOString()); RC = null; RCS = {}; await logIt(env, 'rating-put', 0, (rs || '2.0') + ' ' + D.rows.length + ' rows'); return json(req, { ok: true, rows: D.rows.length, s: rs || null }) }
       /* баллы за заработок для gamify.py: только подтверждённые куратором оплаты, floor(₽/10000)*100 */
       /* 1.11 (Роман: «после эфира не начислились баллы»): баллы за эфиры (efir_pts: 30 мин в эфире, запись, вопросы, сцена) → рейтинг, как bankpts. {uid: баллы} */
       if (path === '/rating/efirpts') { if (!same(u.searchParams.get('k'), await ratingKey(env)) && !(await ghOk(env, req))) return json(req, { ok: false }, 403);
@@ -907,7 +922,7 @@ const APP = {
         const out = {}; for (const r of ((await env.DB.prepare('SELECT uid, SUM(COALESCE(rub, amount)) c FROM bank_tx WHERE conf=1 AND del_at IS NULL GROUP BY uid').all()).results || [])) { const p = bPts(r.c); if (p > 0 && !isStaffUid(env, r.uid)) out[r.uid] = p }
         return json(req, out, 200, { 'Cache-Control': 'no-store' }) }
       if (path === '/rating') { const w = await who(env, u.searchParams.get('v') || u.searchParams.get('t'), 'av'); if (!w.uid) return deny(req);
-        return json(req, await ratingFor(env, w.uid, u.searchParams.get('for')), 200, { 'Cache-Control': 'private, max-age=60' }) }
+        return json(req, await ratingFor(env, w.uid, u.searchParams.get('for'), u.searchParams.get('s')), 200, { 'Cache-Control': 'private, max-age=60' }) }
       /* расписание для виджета «Ближайшие открытия»: без личных данных */
       /* расписание и структура курса (модули → части → уроки) для виджетов и страниц курса: без личных данных */
       if (path === '/sched') { const D = await loadData(env);
@@ -1050,7 +1065,7 @@ const APP = {
           return json(req, { ok: true, auth: false, tg_ok: true, cur: c0 ? curPub(c0) : null, curators: CURATORS.filter(c => !c.nopick).map(curPub) }) }
         const r = await studentRow(env, uid);
         /* 04.11 (Роман): need_cur — ученик текущего потока (строка рейтинга) без куратора: на сайте висит плашка «Выбери куратора» */
-        let need_cur = false; if (!r.curator && !isStaffUid(env, uid)) { try { const D = await loadData(env); need_cur = (D.rows || []).some(x => x.uid != null && +x.uid === +uid) } catch (e) {} }
+        let need_cur = false; if (!r.curator && !isStaffUid(env, uid)) { try { const D = await loadData(env, uid); need_cur = (D.rows || []).some(x => x.uid != null && +x.uid === +uid) } catch (e) {} }
         /* 04.11 (Роман: «индивидуальный доступ показывается бессрочным»): срок доступа по своим ссылкам — из cpay (GetCourse видит только заказ без срока) */
         let cpay = []; try { const em = await env.DB.prepare('SELECT email FROM gc_name WHERE uid=?').bind(uid).first(); if (em && em.email) cpay = (await qAll(env.DB.prepare("SELECT items, until, st FROM cpay WHERE email=? AND st IN ('granted','expired') ORDER BY id DESC LIMIT 10").bind(em.email))).map(c => ({ title: 'Индивидуальный доступ: ' + JSON.parse(c.items || '[]').map(id => (CPAY_ITEMS.find(x => x.id === id) || {}).t || '').filter(Boolean).map(t => t.replace(/^Бонус: /, '')).join(', '), until: c.until, st: c.st })) } catch (e) {}
         const dm = await demoOf(env, uid); if (dm) need_cur = false;
@@ -1059,7 +1074,7 @@ const APP = {
          Сумма раскладывается на группы «Бонусы из рейтинга +1/+2/…/+8192» и группу «…: к зачислению»; процесс GetCourse 2635486 начисляет бонусные рубли и снимает группы. */
       if (path === '/bonus') { let o = {}; if (req.method === 'POST') { try { o = JSON.parse(await req.text() || '{}') } catch (e) {} } await ensure(env);
         const w = await who(env, o.t || u.searchParams.get('t'), 'a'); if (!w.uid) return json(req, { ok: false, err: 'Войди на платформу заново', st: 401 }, 401); const uid = w.uid;
-        let pts = 0; try { const D = await loadData(env); const r = (D.rows || []).find(x => x.uid != null && +x.uid === +uid); pts = r ? r.pts | 0 : 0 } catch (e) {}
+        let pts = 0; try { const D = await loadData(env, uid); const r = (D.rows || []).find(x => x.uid != null && +x.uid === +uid); pts = r ? r.pts | 0 : 0 } catch (e) {}
         const used = ((await env.DB.prepare("SELECT COALESCE(SUM(amount),0) s FROM bonus_conv WHERE uid=? AND st!='fail'").bind(uid).first()) || {}).s | 0;
         const last = await env.DB.prepare("SELECT amount, at FROM bonus_conv WHERE uid=? AND st!='fail' ORDER BY id DESC LIMIT 1").bind(uid).first(), bal = Math.max(0, pts - used);
         if (req.method !== 'POST') return json(req, { ok: true, pts, used, bal, last: last || null });
@@ -1134,7 +1149,7 @@ async function curJob(env, B) { if (!B.ok(2)) return { skip: 'budget' }; B.use(2
 /* отчёты родителям (CODE-05): не только в точный час — «пришло время» = час настал (или отправку пропустили — тогда с 8:00);
    сначала те, кто ждёт дольше; пачка ограничена бюджетом запуска, остальные уйдут в следующий запуск; не больше 3 попыток в сутки на родителя */
 async function runHourly(env, force, B = budget(45)) {
-  const D = await loadData(env); await snapshot(env, D);
+  const D = await loadData(env); await snapshot(env, D); for (const Z of (await loadAll(env)).slice(1)) try { await snapshot(env, Z) } catch (e) {}
   const hour = msk().getUTCHours(), today = dayStr(); const out = { hour, sent: [], skipped: 0, left: 0, until: until(env) };
   if (today > until(env)) { out.ended = true; return out }
   const ps = (await env.DB.prepare("SELECT * FROM parent WHERE active=1 AND (channel='email' OR (channel='tg' AND tg_chat IS NOT NULL)) ORDER BY COALESCE(last_sent, '') ASC").all()).results || [];
@@ -1296,7 +1311,7 @@ async function rowFor(D, uid) { if (D.rows.length && D.rows[0].uid != null) retu
 async function aiFacts(env, uid, ctx) {
   let sl = ''; try { sl = '\n\n' + schoolLine(await schoolFacts(env)) } catch (e) {}
   if (!uid) return 'Ученик не определён (тест без id): личных данных нет.' + sl;
-  const D = ctx.D || (ctx.D = await loadData(env)); const r = await rowFor(D, uid);
+  const D = ctx.D || (ctx.D = await loadData(env, uid)); const r = await rowFor(D, uid);
   const s = await env.DB.prepare('SELECT * FROM student WHERE uid=?').bind(uid).first(); const c = s && CURATORS.find(x => x.id === s.curator);
   const today = dayStr(), all = await timeSum(env, uid, '2000-01-01', today), wk = await timeSum(env, uid, addDays(today, -6), today), td = await timeSum(env, uid, today, today);
   const f0 = await env.DB.prepare('SELECT MIN(day) d FROM time WHERE uid=? AND (site>0 OR video>0)').bind(uid).first();
@@ -1314,7 +1329,7 @@ async function aiFacts(env, uid, ctx) {
 async function aiTool(env, name, input, uid, ctx) {
   if (name === 'student_info') {
     if (!uid) return { error: 'ученик не определён (тест без id) — данных нет' };
-    const D = ctx.D || (ctx.D = await loadData(env)); const r = await rowFor(D, uid);
+    const D = ctx.D || (ctx.D = await loadData(env, uid)); const r = await rowFor(D, uid);
     const s = await env.DB.prepare('SELECT * FROM student WHERE uid=?').bind(uid).first(); const c = s && CURATORS.find(x => x.id === s.curator);
     if (!r) return { error: 'ученика нет в рейтинге потока 2.0', curator: c ? c.full : null };
     const pts = r.pts | 0; let rank = RANKS[0][1], next = null; for (const [p, t] of RANKS) { if (pts >= p) rank = t; else { next = { title: t, need: p - pts }; break } }
@@ -1334,11 +1349,11 @@ async function aiTool(env, name, input, uid, ctx) {
       out.кураторы = []; for (const c of CURATORS) { const k = await curCard(env, c.id), x = st.find(y => y.id === c.id) || {};
         out.кураторы.push({ имя: c.full, ответ_медиана_мин: k && k.avg_reply_min, ответов_за_30_дней: x.answered || 0, ответили_в_течение_2ч_проц: x.in2h, оценка_учеников: k && k.stars, оценок: k ? k.stars_n : 0, часы: k ? 'с ' + k.hours.from + ' до ' + k.hours.to + ' МСК, ' + k.hours.txt : null, на_связи_сейчас: k ? k.online : null }) }
       out.как_читать_кураторов = 'Медиана — половина ответов быстрее этого времени, считается только рабочее время. Мало ответов или оценок — сравнение неточное, так и скажи. Не называй «плохим» никого: опиши цифры.' }
-    if (ab !== 'curators') { const D = ctx.D || (ctx.D = await loadData(env)), R = (D.rows || []).filter(r => r && r.name).slice().sort((a, b) => (a.place || 1e9) - (b.place || 1e9)), n = R.length || 1, avg = k => Math.round(R.reduce((a, r) => a + (+r[k] || 0), 0) / n);
+    if (ab !== 'curators') { const D = ctx.D || (ctx.D = await loadData(env, uid)), R = (D.rows || []).filter(r => r && r.name).slice().sort((a, b) => (a.place || 1e9) - (b.place || 1e9)), n = R.length || 1, avg = k => Math.round(R.reduce((a, r) => a + (+r[k] || 0), 0) / n);
       out.рейтинг_потока = { учеников: D.n || R.length, топ10: R.slice(0, 10).map(r => ({ место: r.place, имя: r.name, баллы: r.pts | 0, уроков: r.lessons | 0, домашек: r.hw | 0 })), средние: { баллы: avg('pts'), уроков: avg('lessons'), домашек: avg('hw') }, уроков_в_курсе: D.total_lessons || null } }
     return out }
-  if (name === 'course_plan') { const D = ctx.D || (ctx.D = await loadData(env)); const now = Date.now(); return JSON.stringify({ today: dayStr(), x2: D.x2 || null, modules: (D.modules || []).map(m => ({ name: m.name, about: m.desc, opens: m.at, open: m.at ? Date.parse(m.at) <= now : false, link: SITE + '/teach/control/stream/view/id/' + m.id, lessons: (m.parts || []).reduce((a, p) => a + (p.lessons || []).length, 0) })) }).slice(0, 7000) }
-  if (name === 'school_facts') { const f = Object.assign({}, await schoolFacts(env)); f.лицензия = SCHOOL_LICENSE; try { const D = ctx.D || (ctx.D = await loadData(env)); if (D.n) f.учеников_в_рейтинге_потока_сейчас = D.n } catch (e) {} return f }
+  if (name === 'course_plan') { const D = ctx.D || (ctx.D = await loadData(env, uid)); const now = Date.now(); return JSON.stringify({ today: dayStr(), x2: D.x2 || null, modules: (D.modules || []).map(m => ({ name: m.name, about: m.desc, opens: m.at, open: m.at ? Date.parse(m.at) <= now : false, link: SITE + '/teach/control/stream/view/id/' + m.id, lessons: (m.parts || []).reduce((a, p) => a + (p.lessons || []).length, 0) })) }).slice(0, 7000) }
+  if (name === 'school_facts') { const f = Object.assign({}, await schoolFacts(env)); f.лицензия = SCHOOL_LICENSE; try { const D = ctx.D || (ctx.D = await loadData(env, uid)); if (D.n) f.учеников_в_рейтинге_потока_сейчас = D.n } catch (e) {} return f }
   if (name === 'call_curator') {
     const s = uid && await env.DB.prepare('SELECT * FROM student WHERE uid=?').bind(uid).first(); const c = s && CURATORS.find(x => x.id === s.curator);
     const u = c && await curTg(env, c.id); ctx.curator = c ? { name: c.name, tg: u } : null;
@@ -1587,7 +1602,7 @@ async function memo(env, key, ttl, fn) { const now = Date.now(), m = MEMO[key]; 
 async function memoClear(env, pre) { for (const k in MEMO) if (k.startsWith(pre)) delete MEMO[k]; try { await env.DB.prepare('DELETE FROM kv WHERE k LIKE ?').bind('memo:' + pre + '%').run() } catch (e) {} }
 async function appStudents(env, cid) { return memo(env, 'stu:' + cid, 90, () => appStudents0(env, cid)) }
 async function appStudents0(env, cid) { /* D1 на бесплатном тарифе — до 50 запросов за вызов, поэтому всё одним набором запросов */
-  const D = await loadData(env); const byH = {}; for (const r of D.rows) byH[r.h] = r;
+  const D = await loadMerged(env); const byH = {}; for (const r of D.rows) byH[r.h] = r;
   const q = cid === 'all' ? env.DB.prepare('SELECT * FROM student') : env.DB.prepare('SELECT * FROM student WHERE curator=?').bind(cid);
   const today = dayStr(), wk = addDays(today, -6);
   const [rs, ts, ls, us, ws, as] = await env.DB.batch([q,
@@ -1611,7 +1626,7 @@ async function appStudents0(env, cid) { /* D1 на бесплатном тари
   if (cid === 'all' && priv) for (const x of D.rows) if (x.uid != null && !have[+x.uid] && !isStaffUid(env, x.uid) && !GS.has(+x.uid)) { have[+x.uid] = 1; SR.push({ uid: +x.uid, name: x.name, curator: null, tg_chat: null }) }
   if (cid === 'all') for (const k in SM) { const uid = +k; if (!have[uid] && !isStaffUid(env, uid) && !GS.has(uid)) { have[uid] = 1; SR.push({ uid, name: GN[uid] || null, curator: null, tg_chat: null }) } }
   for (const s of SR) { const r = (priv ? byU[String(s.uid)] : byH[await hashUid(s.uid)]) || null; if (cid === 'all' && !r && !s.curator && !SM[s.uid]) continue; /* «Все» у админа = текущий поток (рейтинг) + все, у кого есть куратор; старые потоки из базы не показываем */
-    const sm = SM[s.uid]; out.push({ uid: s.uid, name: (r && r.name) || s.name || GN[s.uid] || ('id ' + s.uid), cur: s.curator, tar: (r && r.tar) || (sm && sm.tar) || null, st: (r ? [rid] : []).concat(sm ? sm.st : []), acc: r && r.acc || null,
+    const sm = SM[s.uid]; out.push({ uid: s.uid, name: (r && r.name) || s.name || GN[s.uid] || ('id ' + s.uid), cur: s.curator, tar: (r && r.tar) || (sm && sm.tar) || null, st: (r && !r._z ? [rid] : []).concat(sm ? sm.st : []), acc: r && r.acc || null,
       place: r && r.place || null, pts: r ? r.pts | 0 : null, week: r ? r.week | 0 : null, lessons: r ? r.lessons | 0 : null, hw: r ? r.hw | 0 : null, ontime: r && r.ontime != null ? r.ontime : null,
       t7: T[s.uid] || 0, last: L[s.uid] || null, tg: !!s.tg_chat, tgu: s.tg_chat && U[s.tg_chat] || null, tgid: s.tg_chat || null, wait: W[s.uid] || null, multi: MU[s.uid] || 0, em: EM[s.uid] || null }) }
   return { n: D.n, total: D.total_lessons, students: out };
@@ -1687,7 +1702,7 @@ async function appApi(env, req, path) {
   if (path === '/app/api/student') { const uid = +u.searchParams.get('u'); if (!okUid(uid)) return ajson({ ok: false, err: 'u' }, 400);
     const st = await env.DB.prepare('SELECT s.uid, s.name, s.curator, s.tg_chat, t.username tgu FROM student s LEFT JOIN tg_user t ON t.chat=s.tg_chat WHERE s.uid=?').bind(uid).first();
     if (s.role !== 'admin' && (!st || st.curator !== s.cid)) return ajson({ ok: false, err: 'Это не твой ученик' }, 403);
-    const D = await loadData(env), priv = !!(D.rows.length && D.rows[0].uid != null), h0 = await hashUid(uid), r = (priv ? D.rows.find(x => String(x.uid) === String(uid)) : D.rows.find(x => x.h === h0)) || null;
+    const D = await loadData(env, uid), priv = !!(D.rows.length && D.rows[0].uid != null), h0 = await hashUid(uid), r = (priv ? D.rows.find(x => String(x.uid) === String(uid)) : D.rows.find(x => x.h === h0)) || null;
     const today = dayStr(), wk = addDays(today, -6), hh = (r && r.h) || h0;
     const Q = [env.DB.prepare('SELECT day, place, pts FROM snap WHERE h=? AND day>=? ORDER BY day').bind(hh, addDays(today, -14)),
       env.DB.prepare('SELECT lesson, at FROM lv WHERE uid=? ORDER BY at DESC LIMIT 1').bind(uid),
@@ -1809,7 +1824,7 @@ async function maApi(env, req, path) {
     let o = {}; try { o = JSON.parse(await req.text() || '{}') } catch (e) {} const target = +o.u || 0;
     if (o.end) { const L = (await kvGet(env, 'valog')) || []; const x = L.find(y => y.id === o.end); if (x && !x.until) { x.until = new Date().toISOString(); await kvPut(env, 'valog', L) } return json(req, { ok: true }) }
     if (!target) return json(req, { ok: false, err: 'Укажи ученика' }, 400);
-    const sr = await env.DB.prepare('SELECT uid, name, curator FROM student WHERE uid=?').bind(target).first(), D = await loadData(env), r = (D.rows || []).find(x => +x.uid === target);
+    const sr = await env.DB.prepare('SELECT uid, name, curator FROM student WHERE uid=?').bind(target).first(), D = await loadData(env, target), r = (D.rows || []).find(x => +x.uid === target);
     if (st.role === 'curator' && (!sr || sr.curator !== st.cid)) return json(req, { ok: false, err: 'Это не твой ученик' }, 403);
     if (!sr && !r) return json(req, { ok: false, err: 'Ученик не найден' }, 404);
     const staffUid = st.role === 'admin' ? +String(env.ADMIN_UIDS || '499631257').split(/[\s,]+/)[0] : ((CURATORS.find(c => c.id === st.cid) || {}).uid || 0);
@@ -1822,7 +1837,7 @@ async function maApi(env, req, path) {
   if (path === '/ma/lv' && req.method === 'POST') { let o = {}; try { o = JSON.parse(await req.text() || '{}') } catch (e) {}
     const tk = u.searchParams.get('t') || (req.headers.get('Authorization') || '').replace(/^Bearer\s+/, '') || String(o.t || ''); if (/\.w\./.test(tk)) return json(req, { ok: true });
     const lu = await authUid(env, tk, 'a'); if (!lu) return deny(req); if (isStaffUid(env, lu)) return json(req, { ok: true });
-    const l = +o.l; if (!okUid(l)) return json(req, { ok: false, err: 'l' }, 400); let D = null; try { D = await loadData(env) } catch (e) {}
+    const l = +o.l; if (!okUid(l)) return json(req, { ok: false, err: 'l' }, 400); let D = null; try { D = await loadData(env, lu) } catch (e) {}
     if (!D || !lessonIds(D).has(l)) return json(req, { ok: true, skip: 1 });
     await ensure(env); await env.DB.prepare('INSERT OR IGNORE INTO lv (uid, lesson, at) VALUES (?,?,?)').bind(lu, l, new Date().toISOString()).run(); return json(req, { ok: true }) }
   const TK = u.searchParams.get('t') || (req.headers.get('Authorization') || '').replace(/^Bearer\s+/, ''), VW = /\.w\./.test(TK) ? await viewTok(env, TK) : null;
@@ -1841,7 +1856,7 @@ async function maApi(env, req, path) {
   if (path === '/ma/flag') { const k = 'flags:' + uid, F = (await kvGet(env, k)) || {};
     if (req.method === 'POST' && !VW) { let o = {}; try { o = JSON.parse(await req.text() || '{}') } catch (e) {} const key = String(o.k || '').replace(/[^a-z0-9_]/gi, '').slice(0, 30); if (key) { F[key] = { v: String(o.v || '').slice(0, 30), at: Date.now(), n: ((F[key] && F[key].n) || 0) + 1 }; await kvPut(env, k, F) } }
     return json(req, { ok: true, flags: F }) }
-  if (path === '/ma/home') { const D = await loadData(env), r = await rowFor(D, uid) || {}, now = Date.now();
+  if (path === '/ma/home') { const D = await loadData(env, uid), r = await rowFor(D, uid) || {}, now = Date.now();
     const s = await env.DB.prepare('SELECT * FROM student WHERE uid=?').bind(uid).first() || {}; const c = s.curator && CURATORS.find(x => x.id === s.curator);
     const today = dayStr(), t7 = await timeSum(env, uid, addDays(today, -6), today), tAll = await timeSum(env, uid, '2000-01-01', today);
     const pts = r.pts | 0, rk = rankOf(pts);
@@ -1852,13 +1867,13 @@ async function maApi(env, req, path) {
     return json(req, { ok: true, view: VW ? { staff: VW.staff } : null, flags, mod: mod && (mod.until > Date.now() || mod.banned) ? { until: mod.until, banned: !!mod.banned, left: Math.max(0, MOD_CFG(env).steps.length - mod.step) } : null, me: { uid, name: r.name || s.name || '', tar: r.tar || null, acc: r.acc || null, place: r.place || null, n: D.n, pts, week: r.week | 0, lessons: r.lessons | 0, total: D.total_lessons, hw: r.hw | 0, ontime: r.ontime == null ? null : r.ontime, rank: rk.rank, rankFrom: rk.from, next: rk.next, t7: t7.site + t7.video, tAll: tAll.site + tAll.video },
       x2: D.x2 || null, modules: mods, cur, updated: D.updated || null }, 200, { 'Cache-Control': 'no-store' }) }
   /* «Учёба в приложении» (CONTRACT.md, этап 1): курс → модули → части → уроки со статусом ученика; только его данные (VW — просматриваемого) */
-  if (path === '/ma/learn') { let D = null; try { D = await loadData(env) } catch (e) {}
+  if (path === '/ma/learn') { let D = null; try { D = await loadData(env, uid) } catch (e) {}
     const r = D && Array.isArray(D.modules) && D.modules.length ? await rowFor(D, uid) : null; let lv = [];
     /* 12.11 (rimmabara1978, поток 3.0): кого нет в потоке 2.0 — курс 2.0 не показываем (иначе «Продолжить урок» ведёт в чужой урок → #403), приложение ведёт в «Мои курсы» кабинета */
     if (D && D.modules && D.modules.length && (D.rows || []).length > 50 && D.rows[0].uid != null && !r && !isStaffUid(env, uid)) return json(req, { ok: true, course: null, other: [], gc: 1, cur: null }, 200, { 'Cache-Control': 'no-store' });
     try { lv = ((await env.DB.prepare('SELECT lesson FROM lv WHERE uid=?').bind(uid).all()).results || []).map(x => +x.lesson) } catch (e) {} /* таблицы ещё нет — до первого маяка */
     return json(req, D && D.modules && D.modules.length ? learnOf(D, r || {}, Date.now(), lv) : { ok: true, course: null, reason: 'nodata' }, 200, { 'Cache-Control': 'no-store' }) }
-  if (path === '/ma/top') { const D = await loadData(env), rows = (D.rows || []).slice().sort((a, b) => (a.place || 1e9) - (b.place || 1e9)); const me = await rowFor(D, uid); const mp = me && me.place || null;
+  if (path === '/ma/top') { const D = await loadData(env, uid), rows = (D.rows || []).slice().sort((a, b) => (a.place || 1e9) - (b.place || 1e9)); const me = await rowFor(D, uid); const mp = me && me.place || null;
     const pick = (x, i) => ({ place: x.place, name: x.name, pts: x.pts | 0, week: x.week | 0, rank: rankOf(x.pts | 0).rank, me: me ? x === me : false });
     const top = rows.slice(0, 10).map(pick), near = mp && mp > 10 ? rows.filter(x => x.place >= mp - 2 && x.place <= mp + 2).map(pick) : [];
     return json(req, { ok: true, n: D.n, top, near, me: me ? pick(me) : null, ranks: RANKS_MA.map(([p, t]) => ({ t, p })) }, 200, { 'Cache-Control': 'no-store' }) }
@@ -2067,7 +2082,7 @@ async function bankApi(env, req, path) {
       tx2 = T.map(x => Object.assign({}, x, { client: x.client ? B_HIDDEN : null, file_id: null, file: x.file_id ? 1 : 0, hidden: true }));
       soon2 = soon.map(x => Object.assign({}, x, { client: x.client ? B_HIDDEN : '' }));
       orders = orders.map(o => { const x = Object.assign({}, o, { client: o.client ? B_HIDDEN : null, tg: null, brief: o.brief ? B_HIDDEN : null, files: [], files_n: o.files.length, hidden: true, check_n: o.check.length, check_ok: o.check.filter(z => z.ok).length }); delete x.check; return x }) }
-    const who = W.ro ? await (async () => { const D = await loadData(env), r = (D.rows || []).find(x => +x.uid === uid) || {}, s = await env.DB.prepare('SELECT name, curator FROM student WHERE uid=?').bind(uid).first() || {}, c = s.curator && CURATORS.find(x => x.id === s.curator);
+    const who = W.ro ? await (async () => { const D = await loadData(env, uid), r = (D.rows || []).find(x => +x.uid === uid) || {}, s = await env.DB.prepare('SELECT name, curator FROM student WHERE uid=?').bind(uid).first() || {}, c = s.curator && CURATORS.find(x => x.id === s.curator);
       return { uid, name: r.name || s.name || null, tar: r.tar || null, curName: c ? c.full : null } })() : null;
     const sh = W.ro ? null : await shareH(env, uid), refs = sh ? ((await env.DB.prepare('SELECT COUNT(*) n FROM bank_ref WHERE h=?').bind(sh).first()) || {}).n || 0 : null;
     return json(req, { ok: true, total, months, tx: tx2, orders, today: dayStr(), ro: !!W.ro, who, goal: W.ro && goal && !goal.show ? null : goal,
@@ -2170,12 +2185,12 @@ async function bankTotals(env, uid) { const r = await env.DB.prepare('SELECT COA
 /* мягко удалённые оплаты старше 65 с — удаляются насовсем вместе со скринами */
 async function bankPurge(env) { const lim = msNow() - 65e3;
   await env.DB.batch([env.DB.prepare("DELETE FROM bank_file WHERE kind='tx' AND ref IN (SELECT id FROM bank_tx WHERE del_at IS NOT NULL AND del_at<?)").bind(lim), env.DB.prepare('DELETE FROM bank_tx WHERE del_at IS NOT NULL AND del_at<?').bind(lim)]) }
-async function stuName(env, uid) { try { const D = await loadData(env), r = (D.rows || []).find(x => +x.uid === +uid); if (r && r.name) return r.name } catch (e) {}
+async function stuName(env, uid) { try { const D = await loadData(env, uid), r = (D.rows || []).find(x => +x.uid === +uid); if (r && r.name) return r.name } catch (e) {}
   const g = await env.DB.prepare('SELECT name FROM gc_name WHERE uid=?').bind(uid).first().catch(() => null); if (g && g.name) return g.name;
   const s = await env.DB.prepare('SELECT name FROM student WHERE uid=?').bind(uid).first(); return (s && s.name) || 'Ученик' }
 async function nameMap(env) { const M = {}; try { for (const r of await qAll(env.DB.prepare('SELECT uid, name FROM student WHERE name IS NOT NULL'))) M[r.uid] = r.name } catch (e) {}
   try { for (const r of await qAll(env.DB.prepare('SELECT uid, name FROM gc_name'))) if (r.name) M[r.uid] = r.name } catch (e) {}
-  try { const D = await loadData(env); for (const r of D.rows || []) if (r.uid != null && r.name) M[+r.uid] = r.name } catch (e) {} return M }
+  try { for (const D of (await loadAll(env)).reverse()) for (const r of D.rows || []) if (r.uid != null && r.name) M[+r.uid] = r.name } catch (e) {} return M }
 /* сессия команды (пульт / мини-апп: admin | curator) и проверка «это мой ученик» */
 async function staffSess(env, req, u) { const t = (req.headers.get('Authorization') || '').replace(/^Bearer\s+/, '') || (u && u.searchParams.get('t')) || ''; if (!/^[0-9a-f]{32}$/.test(t)) return null;
   const s = await kvGet(env, 'sess:' + t); return s && s.exp > msNow() && (s.role === 'admin' || s.role === 'curator') ? s : null }
@@ -2306,7 +2321,7 @@ const SRCH_PAGES = {
   P_prof: { t: 'Профиль', d: 'имя, фото, телефон и пароль', href: '/user/my/profile', act: 'Открыть', ic: 'user', k: 'профиль имя фото аватар пароль сменить почту телефон' }
 };
 const SRCH_PTXT = 'Страницы платформы (кабинет школы):\n' + Object.keys(SRCH_PAGES).map(k => k + ' | ' + SRCH_PAGES[k].t + ' | ' + SRCH_PAGES[k].d + ' | ' + SRCH_PAGES[k].k).join('\n') + '\n\nСправка по отчётам (если спрашивают, как настроить — дай в answer короткие шаги):\n' + REPORTS_KB;
-async function srchMe(env, uid) { if (!uid) return null; const o = {}; try { const D = await loadData(env), r = await rowFor(D, uid);
+async function srchMe(env, uid) { if (!uid) return null; const o = {}; try { const D = await loadData(env, uid), r = await rowFor(D, uid);
     if (r) { o.баллы = r.pts | 0; o.место = r.place + ' из ' + D.n; if (r.tar) o.тариф = r.tar; if (r.acc) { const ad = new Date(r.acc); if (!isNaN(ad)) { o.доступ_до = ad.toISOString().slice(0, 10); o.дней_доступа_осталось = Math.max(0, Math.ceil((ad - Date.now()) / 864e5)) } } } } catch (e) {}
   let cc = null; try { const s = await env.DB.prepare('SELECT curator FROM student WHERE uid=?').bind(uid).first(); if (s && s.curator) cc = await curCard(env, s.curator) } catch (e) {}
   o.куратор = cc ? cc.name + ', часы ' + cc.hours.from + ':00–' + cc.hours.to + ':00 МСК (' + cc.hours.txt + '), сейчас ' + (cc.online ? 'на связи' : 'не на связи' + (cc.hours.next ? ', ' + cc.hours.next : '')) : 'ещё не назначен';
@@ -2782,7 +2797,7 @@ function sigWhy(it, k) { const g = it.sig.find(x => x.k === k) || {}, P = (n, a,
   return '' }
 async function todayBase(env, cid) { return memo(env, 'tod:' + cid, 90, () => todayBase0(env, cid)) }
 async function todayBase0(env, cid) {
-  const st = (await appStudents(env, cid)).students || [], D = await loadData(env), today = dayStr(), now = msNow(), d0 = Date.parse(today + 'T00:00:00Z');
+  const st = (await appStudents(env, cid)).students || [], D = await loadMerged(env), today = dayStr(), now = msNow(), d0 = Date.parse(today + 'T00:00:00Z');
   const dd = s => s ? Math.round((d0 - Date.parse(String(s).slice(0, 10) + 'T00:00:00Z')) / 864e5) : null;
   const Q = [env.DB.prepare('SELECT uid, MAX(day) d FROM ev WHERE day>=? GROUP BY uid').bind(addDays(today, -60)),
     env.DB.prepare('SELECT uid, lesson, MAX(at) at FROM lv GROUP BY uid'),
@@ -3016,7 +3031,7 @@ async function curApi(env, req, path) { const u = new URL(req.url); await bksSt(
       await logIt(env, 'cur-hw-fix', st.uid, (cid || 'admin') + ' ' + pts + (x2 ? ' x2' : '')); return json(req, { ok: true, id: r.id, notified, fix: 1 }) }
     await logIt(env, 'cur-hw', st.uid, (cid || 'admin') + ' ' + status + ' ' + pts);
     let notified = false; if (!dup && st.tg_chat && await notifOn(env, st.uid, 'hw')) { const who = staffWho(s), L = lesson ? ' «' + th(lesson) + '»' : '', btn = lid ? [[{ text: status === 'accept' ? 'Посмотреть работу' : 'Открыть замечания', url: maLink(env, 'l' + lid) }]] : null;
-      if (status === 'accept') { let place = null; try { const D = await loadData(env), rr = await rowFor(D, st.uid); place = rr && rr.place || null } catch (e) {}
+      if (status === 'accept') { let place = null; try { const D = await loadData(env, st.uid), rr = await rowFor(D, st.uid); place = rr && rr.place || null } catch (e) {}
         await tgSend(env, st.tg_chat, '✅ <b>ДЗ' + L + ' принято</b>\n' + nbt((pts ? '+' + pts + ' ' + pl(pts, ['балл', 'балла', 'баллов']) + (x2 ? ' · ×2 за сдачу вовремя' : '') : 'Проверил' + fem(who) + ' ' + th(who)) + (place ? ' · ты на ' + place + ' месте' : '')) + (comment ? '\n\n«' + th(comment) + '» — ' + th(who) : ''), btn) }
       else { const notes = (Array.isArray(o.notes) && o.notes.length ? o.notes : comment.split(/\n+/)).map(x => bStr(x, 300)).filter(Boolean).slice(0, 10), due = /^\d{4}-\d{2}-\d{2}$/.test(o.due || '') ? o.due : null;
         await tgSend(env, st.tg_chat, '✏️ <b>ДЗ' + L + NB + '— нужно доработать</b>\n' + (notes.length ? notes.map((x, i) => (i + 1) + '. ' + th(x)).join('\n') : nbt('Посмотри замечания ' + th(who) + ' на странице урока.')) + (due ? '\n\n' + nbt('Пересдай до ' + human(due) + ', чтобы не потерять ×2') : ''), btn) }
@@ -3052,7 +3067,7 @@ async function curApi(env, req, path) { const u = new URL(req.url); await bksSt(
   if (path === '/cur/mass' && req.method === 'POST') { const text0 = String(o.text || '').trim().slice(0, 3000); if (!text0) return json(req, { ok: false, err: 'Пустое сообщение' }, 400);
     const uids = [...new Set((Array.isArray(o.uids) ? o.uids : []).map(Number).filter(okUid))]; if (!uids.length) return json(req, { ok: false, err: 'Выбери учеников' }, 400); if (uids.length > 35) return json(req, { ok: false, err: 'batch' }, 400); /* ~50 запросов за вызов: страница шлёт пачками по 35 */
     const sts = await qAll(env.DB.prepare('SELECT uid, curator, tg_chat, name FROM student WHERE uid IN (' + uids.map(() => '?').join() + ')').bind(...uids)), via = o.via === 'tg' ? 'tg' : 'chat', who = staffWho(s);
-    let D = null, N = null; if (/\{(имя|урок)\}/.test(text0)) { try { D = await loadData(env) } catch (e) {} N = await nameMap(env) }
+    let D = null, N = null; if (/\{(имя|урок)\}/.test(text0)) { try { D = await loadMerged(env) } catch (e) {} N = await nameMap(env) }
     const res = { ok: true, chat: 0, tg: 0, fail: 0, skip: 0 }, ins = [], tgq = [], now2 = msNow();
     for (const st of sts) { if (isStaffUid(env, st.uid) || (!adm && st.curator !== s.cid)) { res.skip++; continue }
       let text = text0; if (N) { const r = D && (D.rows || []).find(x => +x.uid === st.uid); text = text.replace(/\{имя\}/g, String(N[st.uid] || st.name || '').split(' ')[0] || 'привет');
@@ -3073,7 +3088,7 @@ async function curApi(env, req, path) { const u = new URL(req.url); await bksSt(
     const Q = await hwQueues(env);
     const curators = CURATORS.map(c => { const k = st.curators.find(x => x.id === c.id) || {}; return { cid: c.id, name: c.full, students: n[c.id] || 0, wait: (k.waiting || []).length, median_min: k.median == null ? null : Math.max(1, Math.round(k.median / 60)), in2h: k.in2h == null ? null : k.in2h, answered: k.answered || 0, tg: k.tg || null, connected: !!k.connected, hours: k.hours || null,
       stars: R[c.id] ? Math.round(R[c.id].a * 10) / 10 : null, stars_n: R[c.id] ? R[c.id].n : 0, hw_checked: H[c.id] || 0, earned: Math.round((E[c.id] || {}).total || 0), earned_conf: Math.round((E[c.id] || {}).conf || 0), hw_wait: Q[c.id] ? Q[c.id].n : null, hw_old: Q[c.id] ? Q[c.id].old48 || 0 : null, hw_q_at: Q[c.id] ? Q[c.id].at : null } });
-    let none = []; try { const D = await loadData(env); const GS = await gcStaffSet(env); none = (D.rows || []).filter(r => r.uid != null && !cur[+r.uid] && !isStaffUid(env, r.uid) && !GS.has(+r.uid)).map(r => ({ uid: +r.uid, name: r.name, tar: r.tar || null, place: r.place || null })) } catch (e) {}
+    let none = []; try { const D = await loadMerged(env); const GS = await gcStaffSet(env); none = (D.rows || []).filter(r => r.uid != null && !cur[+r.uid] && !isStaffUid(env, r.uid) && !GS.has(+r.uid)).map(r => ({ uid: +r.uid, name: r.name, tar: r.tar || null, place: r.place || null })) } catch (e) {}
     const qa = Q.all, earned_all = Math.round(Object.values(E).reduce((t, e) => t + (e.total || 0), 0)); /* 04.11: «Все» в статистике — общий заработок всех учеников */ return json(req, { ok: true, days: 30, curators, earned_all, no_curator: none, no_curator_n: none.length, hw_wait: qa ? qa.n : null, hw_old: qa ? qa.old48 || 0 : null, hw_oldest: qa ? qa.oldest || null : null, hw_q_at: qa ? qa.at : null, hw_part: !!(qa && qa.part) }, 200, { 'Cache-Control': 'no-store' }) }
   /* 31.10 (Роман, задача 106): вкладка «Отзывы» пульта. Админ — всё: звёзды уроков и анкеты модулей (отчёт «Голос учеников»), Нейро 👍/👎, кураторы, лента.
      Куратор — только соревнование кураторов: звёзды ответам, время ответа (своё и других). Оценок уроков и анкет куратор не получает (сервер их не отдаёт). */
@@ -3265,7 +3280,7 @@ const STAFF_IDS = env => String(env.ADMIN_UIDS || '499631257').split(/[\s,]+/).m
 const INS_FROM = d => new Date(d + 'T00:00:00+03:00').toISOString();
 async function insightsData(env, day) {
   day = day || addDays(dayStr(), -1); const d1 = addDays(day, -1), d7 = addDays(day, -6), d14 = addDays(day, -13), from = INS_FROM(day), to = INS_FROM(addDays(day, 1)), from7 = INS_FROM(d7);
-  const D = await loadData(env), rows = (D.rows || []).filter(r => r.uid != null && !isStaffUid(env, r.uid)), byU = {}, byH = {}; rows.forEach(r => { byU[+r.uid] = r; byH[r.h] = r });
+  const D = await loadMerged(env), rows = (D.rows || []).filter(r => r.uid != null && !isStaffUid(env, r.uid)), byU = {}, byH = {}; rows.forEach(r => { byU[+r.uid] = r; byH[r.h] = r });
   const q = (s, ...b) => env.DB.prepare(s).bind(...b);
   const [tDay, t7, tLast, evDay, logK, logAi, cr, cw, care, careW, btx, bord, sn, tgN] = await env.DB.batch([
     q('SELECT day, COUNT(*) u, SUM(site) site, SUM(video) video FROM time WHERE day>=? AND day<=? AND (site>0 OR video>0) GROUP BY day', d14, day),
@@ -3458,7 +3473,7 @@ async function efCan(env, e, W) { if (!e || e.del) return false; if (W.staff) re
   if (CURATORS.some(c => c.id === e.host_cid) && acc === 'cur') { const st = await env.DB.prepare('SELECT curator FROM student WHERE uid=?').bind(W.uid).first(); return !!(st && st.curator && st.curator === e.host_cid) }
   if (acc === 'all') return true;
   if (acc === 'cur') { const st = await env.DB.prepare('SELECT curator FROM student WHERE uid=?').bind(W.uid).first(); return !!(st && st.curator && st.curator === e.host_cid) }
-  if (acc === 'amz') { try { const r = await rowFor(await loadData(env), W.uid); return !!(r && r.tar === 'Премиум Амазон') } catch (e2) { return false } } return false }
+  if (acc === 'amz') { try { const r = await rowFor(await loadData(env, W.uid), W.uid); return !!(r && r.tar === 'Премиум Амазон') } catch (e2) { return false } } return false }
 /* может ли вести/менять: админ — любой, куратор — только свой */
 /* Telegram ведущего: куратор — cur_tg; Роман — админ с юзернеймом */
 async function efHostTg(env, e) { const c = CURATORS.find(x => x.id === e.host_cid);
@@ -4353,7 +4368,7 @@ async function efirHostApi(env, req, path, u, o, W, now) { if (!W.s) return W.mo
     /* 04.11 (Роман): список, кто был на эфире и кто смотрел запись — имя, минуты в эфире, досмотр записи */
     { const V = {}; for (const x of sn.results || []) { const v = V[x.k] = V[x.k] || { k: x.k, min: 0, first: null, live: 0, rec: 0, rec_done: 0 };
         if (x.sess >= 0) { v.live = 1; v.min = Math.max(v.min, x.min || 0); if (x.first && (!v.first || x.first < v.first)) v.first = x.first } else { v.rec = Math.max(v.rec, x.rec_max || 0); if (x.rec_done) v.rec_done = 1; if (!v.first && x.first) v.first = x.first } }
-      const L = Object.values(V); let D2 = null; try { D2 = await loadData(env) } catch (x) {} const byU = {}; for (const r of (D2 && D2.rows) || []) if (r.uid != null) byU[+r.uid] = r;
+      const L = Object.values(V); let D2 = null; try { D2 = await loadMerged(env) } catch (x) {} const byU = {}; for (const r of (D2 && D2.rows) || []) if (r.uid != null) byU[+r.uid] = r;
       const uids = L.filter(v => v.k[0] === 'u').map(v => +v.k.slice(1)), chats = L.filter(v => v.k[0] === 't').map(v => v.k.slice(1)), SNm = {}, TNm = {};
       if (uids.length) for (const r of await qAll(env.DB.prepare('SELECT uid, name, curator FROM student WHERE uid IN (' + uids.slice(0, 300).map(() => '?').join(',') + ')').bind(...uids.slice(0, 300)))) SNm[r.uid] = r;
       if (chats.length) for (const r of await qAll(env.DB.prepare('SELECT chat, username, name FROM tg_user WHERE chat IN (' + chats.slice(0, 300).map(() => '?').join(',') + ')').bind(...chats.slice(0, 300)))) TNm[r.chat] = r;
