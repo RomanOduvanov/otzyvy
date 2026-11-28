@@ -3,9 +3,15 @@
 // window.__gm.done. Результат: window.__gm.url — ссылка на JSON в файловом хранилище GetCourse.
 window.__gm = {done: false, step: 'start', err: []};
 (async () => {
-  const G = window.__gm, ROOT = 935917158;
-  const MODS = [935917159,935917160,935917165,935917169,935917170,935917173,935917189,935917174,935917184,935917186];
-  const HW = [350329259,350329282,350329290,350329324,350329369,350329396,350515071,350515134,350515156]; // 3 последних — новые копии ДЗ после пересоздания уроков 24.10.2026, старые id оставлены ради уже сданных ответов
+  /* 29.11 (рейтинг закрытой группы): другой поток — window.__gmCfg до запуска, напр. {root: 935980906, tarGroups: {5027853: 'Базовый', 5015882: 'Премиум', 5015883: 'Премиум Амазон'}, amzGroup: 5015883, noStaff: 1}.
+     mods — подтренинги верхнего уровня (по умолчанию все со страницы root), hw — уроки ДЗ (по умолчанию по названию «Домашнее задание…/Задание по итогу…»), тариф — по группам ученика. Без __gmCfg — поток 2.0 как раньше */
+  const CFG = window.__gmCfg || null;
+  const G = window.__gm, ROOT = (CFG && CFG.root) || 935917158;
+  let MODS = (CFG && CFG.mods) || [935917159,935917160,935917165,935917169,935917170,935917173,935917189,935917174,935917184,935917186];
+  const modt = {}; { const d0 = new DOMParser().parseFromString(await (await fetch('/teach/control/stream/view/id/' + ROOT)).text(), 'text/html'), rr = [...d0.querySelectorAll('.stream-table tr.training-row[data-training-id]')];
+    for (const tr of rr) modt[tr.dataset.trainingId] = (tr.querySelector('.stream-title')?.textContent || '').replace(/\s+/g, ' ').trim();
+    if (CFG && !CFG.mods) MODS = rr.map(tr => +tr.dataset.trainingId) }
+  const HW = CFG ? (CFG.hw || []) : [350329259,350329282,350329290,350329324,350329369,350329396,350515071,350515134,350515156]; // 3 последних — новые копии ДЗ после пересоздания уроков 24.10.2026, старые id оставлены ради уже сданных ответов
   const dp = t => new DOMParser().parseFromString(t, 'text/html');
   const get = async u => (await fetch(u)).text();
   // тип урока и стоп-урок (для /ma/learn): анкета / ДЗ / урок; стоп-урок GetCourse помечает .is-stop-lesson (так же читает layout.js) или текстом «стоп-урок»
@@ -26,6 +32,7 @@ window.__gm = {done: false, step: 'start', err: []};
       await walk(+tr.dataset.trainingId, path + ' / ' + tr.querySelector('.stream-title').textContent.trim());
   }
   for (const m of MODS) await walk(m, String(m));
+  if (CFG && !CFG.hw) for (const s of subs) for (const l of s.lessons) if (l.kind === 'hw' && !HW.includes(l.id)) HW.push(l.id);
   // 2) ученики потока + посещённые уроки по каждому подтренингу
   G.step = 'students';
   async function statTable(id) {
@@ -123,7 +130,7 @@ window.__gm = {done: false, step: 'start', err: []};
   const access = {}, taccess = {}; const aq = Object.keys(students);
   async function aw() { while (aq.length) { const id = aq.shift(); try {
     const t = dp(await get('/pl/user/user/get-user-product-data?id=' + id)).body.innerText.replace(/\s+/g, ' ');
-    const m = t.match(/#\d+\. AI-дизайнер с 0 до PRO 2\.0 (\S+)(.{0,80}?)Открывает/);
+    const m = CFG ? null : t.match(/#\d+\. AI-дизайнер с 0 до PRO 2\.0 (\S+)(.{0,80}?)Открывает/);
     access[id] = m ? (m[1] + ' ' + m[2].trim()) : '';
     /* 01.11: доступ к остальным тренингам (Спринт, Практикум…) — для «Мои покупки» в приложении: {«название тренинга»: «Активна с … до …» | «Активна Период не ограничен»} */
     const ta = {}; for (const x of t.matchAll(/#\d+\. .{1,120}? (Активна|Завершена|Приостановлена|Не активна|Отменена)(.{0,60}?)Открывает доступ к тренингу «([^»]+)»/g)) { const k = x[3].trim(), v = x[1] + ' ' + x[2].trim(); if (!ta[k] || /^Активна/.test(v)) ta[k] = v }
@@ -133,7 +140,7 @@ window.__gm = {done: false, step: 'start', err: []};
   // тариф: лучший оплаченный (Завершен / Частично оплачен) заказ «AI-дизайнер с 0 до PRO 2.0 - <тариф>»
   G.step = 'tariff';
   const RANK = ['Самостоятельный', 'С куратором', 'Премиум', 'Премиум Амазон'];
-  const tariff = {}; const tq = Object.keys(students);
+  const tariff = {}; const tq = CFG ? [] : Object.keys(students);
   async function tw() { while (tq.length) { const id = tq.shift(); try {
     const t = dp(await get('/pl/user/user/get-user-deal-data?id=' + id)).body.innerText.replace(/\s+/g, ' ');
     const all = [...t.matchAll(/(Завершен|Частично оплачен|Новый|Отменен|Ложный|В работе|Ожидаем оплаты|Оплачен)\s+(?:Заказ|Заявка) #\d+ [^—]*— [\d\s]+ руб\. AI-дизайнер с 0 до PRO 2\.0 - (.+?) (?=СПРИНТ|AI-|Практикум)/g)]
@@ -147,7 +154,9 @@ window.__gm = {done: false, step: 'start', err: []};
   async function zw() { while (zq.length) { const id = zq.shift(); for (let a = 0; a < 4; a++) { try {
     const d = dp(await get('/user/control/user/update/id/' + id + '/part/groups'));
     if (!d.querySelector('input[name="User[groupIds][]"]')) throw 'empty';
-    if ([...d.querySelectorAll('input[name="User[groupIds][]"]:checked')].some(i => i.value === '5014334')) amz.push(id);
+    const gids = [...d.querySelectorAll('input[name="User[groupIds][]"]:checked')].map(i => i.value);
+    if (gids.includes(String((CFG && CFG.amzGroup) || 5014334))) amz.push(id);
+    if (CFG && CFG.tarGroups) { const tg = gids.map(g => CFG.tarGroups[g]).filter(Boolean); tariff[id] = tg.sort((a, b) => RANK.indexOf(b) - RANK.indexOf(a))[0] || '' }
     break; } catch (e) { await new Promise(r => setTimeout(r, 1500)); } } } }
   await Promise.all([1,2].map(zw));
   G.step = 'homework';
@@ -208,7 +217,7 @@ window.__gm = {done: false, step: 'start', err: []};
   // 6) 29.10: кто из сотрудников видит «Статистику» без ключа — право «Может видеть статистику» и нет запрета «НЕ видит списка заказов» (список сотрудников — из поля «ответственный» любого заказа)
   G.step = 'staff';
   const statUids = [], staffAll = [];
-  try { const dl = await get('/pl/sales/deal/index'); let sel = null;
+  if (!(CFG && CFG.noStaff)) try { const dl = await get('/pl/sales/deal/index'); let sel = null;
     for (const d of [...new Set([...dl.matchAll(/deal\/update\/id\/(\d+)/g)].map(m => m[1]))].slice(0, 10)) {
       const up = ((await get('/sales/control/deal/update/id/' + d)).match(/userProduct\/update\/id\/(\d+)/) || [])[1]; if (!up) continue;
       sel = dp(await get('/sales/control/userProduct/update/id/' + up)).querySelector('select[name="UserProduct[response_teacher_id]"]'); if (sel) break }
@@ -218,7 +227,7 @@ window.__gm = {done: false, step: 'start', err: []};
   } catch (e) { G.err.push('staff ' + e) }
   console.log('видят статистику:', statUids.length);
   G.step = 'ship';
-  const out = JSON.stringify({at: new Date().toISOString(), students, subs, hw, surveys, surveyTitles: S, anketaSurvey, statUids, staffAll, access, taccess, tariff, amz, passed, stops: [...stops], other});
+  const out = JSON.stringify({at: new Date().toISOString(), cfg: CFG, root: ROOT, modt, students, subs, hw, surveys, surveyTitles: S, anketaSurvey, statUids, staffAll, access, taccess, tariff, amz, passed, stops: [...stops], other});
   const s = {uploadScript: 'x'}; getUploadifySecretLink([], s);
   const fd = new FormData(); fd.append('fullAnswer', 'true'); fd.append('Filedata', new File([out], 'gm.txt', {type: 'text/plain'}));
   G.url = await new Promise(res => { const x = new XMLHttpRequest(); x.open('POST', s.uploadScript); x.onload = () => { try { res(JSON.parse(x.responseText).download_url); } catch (e) { res('ERR'); } }; x.onerror = () => res('xhrerr'); x.send(fd); });
