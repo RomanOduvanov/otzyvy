@@ -2735,7 +2735,7 @@ async function bankStaffApi(env, req, path, u) { const s = await staffSess(env, 
   return json(req, { ok: false, err: 'not found' }, 404) }
 
 /* ---------- кабинет куратора: /cur/* (сессия команды; куратор — только свои ученики, админ — все) ---------- */
-const CUR_API = ['/cur/alerts', '/cur/me', '/cur/hwlog', '/cur/hwstat', '/cur/hwpts', '/cur/assign', '/cur/mass', '/cur/admin', '/cur/queue', '/rev/data', '/rev/hide'];
+const CUR_API = ['/cur/alerts', '/cur/me', '/cur/hwlog', '/cur/hwstat', '/cur/hwpts', '/cur/hwdec', '/cur/assign', '/cur/mass', '/cur/admin', '/cur/queue', '/rev/data', '/rev/hide'];
 /* 30.10 (QA №7, №13): очередь ДЗ. Её знает только GetCourse (лента ответов входа куратора), поэтому кабинет «Проверка ДЗ» на сайте (?fs=cur)
    после загрузки ленты и после каждого «Принять / Вернуть» присылает POST /cur/queue {n, old48, oldest, by?:{<cid>|none:{n, old48, oldest}}} (by — только у Романа:
    его вход видит всю очередь, разбивку по кураторам делает страница по /bank/staff/list). Храним последнее число на вход (kv hwq:<cid> | hwq:admin) с временем подсчёта;
@@ -3023,6 +3023,10 @@ async function curApi(env, req, path) { const u = new URL(req.url); await bksSt(
       notified = true }
     return json(req, { ok: true, id: r.id, notified, dup: !!dup }) }
   /* 02.11: баллы, поставленные в ленте/кабинете, по id ответов (последняя запись «принято» на ответ) */
+  /* 29.11 (Роман: «проверенные ДЗ возвращаются обратно или исчезают»): последнее решение куратора по ответам {answer_id: {st, at}} — лента ДЗ не показывает в «На проверке» то, что уже проверено (лента GetCourse и кэш отстают) */
+  if (path === '/cur/hwdec') { const ids = String(u.searchParams.get('ids') || '').split(',').map(Number).filter(okUid).slice(0, 300); if (!ids.length) return json(req, { ok: true, dec: {} });
+    const rs = await qAll(env.DB.prepare('SELECT answer_id, status, at FROM cur_hw WHERE answer_id IN (' + ids.map(() => '?').join(',') + ') ORDER BY id').bind(...ids)), out = {};
+    for (const x of rs) out[x.answer_id] = { st: x.status === 'accept' ? 'ok' : 'rw', at: x.at }; return json(req, { ok: true, dec: out }, 200, { 'Cache-Control': 'no-store' }) }
   if (path === '/cur/hwpts') { const ids = String(u.searchParams.get('ids') || '').split(',').map(Number).filter(okUid).slice(0, 300); if (!ids.length) return json(req, { ok: true, pts: {} });
     const rs = await qAll(env.DB.prepare('SELECT answer_id, status, pts, x2, base, at, cid, who FROM cur_hw WHERE answer_id IN (' + ids.map(() => '?').join(',') + ') ORDER BY id').bind(...ids)), out = {};
     const fst = {}; for (const x of rs) if (x.status === 'accept' && fst[x.answer_id] == null) fst[x.answer_id] = x; /* кто принял — первая запись «принято»; баллы — последняя */
