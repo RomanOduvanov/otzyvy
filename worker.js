@@ -185,7 +185,7 @@ async function ratingFor(env, me, forU, sq) {
     if (priv ? xu !== String(me) : x.h !== oldMe) delete o.acc; delete o.done; delete o.hwa; delete o.oth; delete o.otha; /* учёба (/ma/learn) — только в своём ответе /ma/learn, в рейтинг не попадает даже своя */
     if (T[xu]) hours[o.h] = T[xu]; if ((adm || mine[xu]) && xu) ids[o.h] = +xu; rows.push(o) }
   const hOf = async v => priv ? pubH(env, String(v)) : hashUid(v);
-  const out = Object.assign({}, D, { ok: true, rows, hours, me: await hOf(me), fh: okUid(forU) ? await hOf(forU) : null }); delete out.ah; delete out.hw_multi; if (adm || cc) { out.ids = ids; out.staff = adm ? 'admin' : 'curator' } return out }
+  const out = Object.assign({}, D, { ok: true, rows, hours, me: await hOf(me), fh: okUid(forU) ? await hOf(forU) : null }); delete out.ah; delete out.hw_multi; if (adm || cc) { out.ids = ids; out.staff = adm ? 'admin' : 'curator' } if (stf) { out.s = D === D0 && !(sq && RSTREAMS.includes(sq)) ? '' : sq; out.streams = [{ s: '', name: 'Поток 2.0' }].concat(RSTREAMS.map(x => ({ s: x, name: x === 'zg' ? 'Закрытая группа 25.11' : x }))) } return out }
 async function snapshot(env, D) {
   const day = dayStr(); const st = env.DB.prepare('INSERT OR REPLACE INTO snap (h, day, pts, lessons, hw, place) VALUES (?,?,?,?,?,?)');
   await env.DB.batch(D.rows.map(r => st.bind(r.h, day, r.pts | 0, r.lessons | 0, r.hw | 0, r.place | 0)));
