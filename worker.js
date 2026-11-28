@@ -731,6 +731,18 @@ async function streamsJob(env, B, force) { B = B || budget(8); if (!env.GC_KEY) 
     st.push(nm.bind(uid, (n || null) && n.slice(0, 80), now, /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(em) ? em : null)) }
   for (let i = 0; i < st.length; i += 90) await env.DB.batch(st.slice(i, i + 90));
   stamps[gid] = today; await kvPut(env, 'grp_day', JSON.stringify(stamps)); await memoClear(env, 'stu:'); await memoClear(env, 'strm'); await logIt(env, 'streams-sync', 0, gid + ' ' + uids.length); return { gid, n: uids.length } }
+/* 29.11 (Роман: «у учеников закрытого потока не отображается рейтинг»): ключ кабинета fs_key раздал процесс GetCourse «Ключ кабинета» 26.10 — только тем, кто уже был.
+   Новым ученикам потоков из групп (закрытая группа, январь) ключа нет → кабинет не может войти на сервер (рейтинг, учёба, чат с куратором). Ставим ключ сами через API: доп. поле fs_key.
+   По 6 учеников за минуту; ошибка — повтор не раньше чем через 6 ч, после 3 ошибок — в лог и пропуск */
+async function keysJob(env, B) { if (!env.GC_KEY_W) return { skip: 'nokey' }; const F = (await kvGet(env, 'keyfail')) || {}, now = Date.now();
+  const rows = await qAll(env.DB.prepare("SELECT DISTINCT m.uid, n.email FROM grp_member m JOIN gc_name n ON n.uid=m.uid LEFT JOIN authuid a ON a.uid=m.uid WHERE a.issued IS NULL AND n.email IS NOT NULL LIMIT 60"));
+  const todo = rows.filter(r => { const f = F[r.uid]; return !f || (f.n < 3 && now - f.at > 6 * 36e5) }).slice(0, 6); let ok = 0;
+  for (const r of todo) { if (B && !B.ok()) break; if (B) B.use();
+    const j = await gcImport(env, 'users', { user: { email: r.email, addfields: { fs_key: await userKey(env, r.uid) } }, system: { refresh_if_exists: 1 } }).catch(e => ({ error_message: e.message })), R = (j && j.result) || {};
+    if ((j.success === true || j.success === 'true') && (R.success === true || R.success === 'true') && +R.user_id === +r.uid) { ok++; delete F[r.uid];
+      await env.DB.prepare('INSERT INTO authuid (uid, issued) VALUES (?,?) ON CONFLICT(uid) DO UPDATE SET issued=excluded.issued').bind(+r.uid, new Date().toISOString()).run() }
+    else { const f = F[r.uid] || { n: 0 }; F[r.uid] = { n: f.n + 1, at: now }; if (F[r.uid].n >= 3) await logIt(env, 'keys-err', r.uid, String(R.error_message || j.error_message || ('user_id ' + R.user_id)).slice(0, 200)) } }
+  if (todo.length) await kvPut(env, 'keyfail', F); return { ok, tried: todo.length, left: rows.length - ok } }
 /* кто в каких потоках: uid → { st: [id потока], tar } (для потоков из групп; поток рейтинга добавляет appStudents) */
 async function streamMembers(env) { return memo(env, 'strm', 120, async () => { const C = await streamsCfg(env), M = {}; let rows = []; try { rows = await qAll(env.DB.prepare('SELECT gid, uid FROM grp_member')) } catch (e) { return { C, M } }
   const byG = {}; for (const r of rows) (byG[r.gid] = byG[r.gid] || new Set()).add(+r.uid);
@@ -1139,7 +1151,7 @@ async function cronRun(env, cron) {
   try { await ensure(env) } catch (e) { try { await logIt(env, 'cron-err', 0, 'ensure ' + (e && e.message || e)) } catch (x) {} }
   if (MIN) { try { await kvPut(env, 'cron_min', String(Date.now())); if ((await kvGet(env, 'cf_plan')) == null) await kvPut(env, 'cf_plan', 'paid'); TGQ.pAt = -1e15 } catch (e) {} } /* метка «минутное расписание идёт» — без неё tg_q не включается */
   try { await logIt(env, 'cron-run', 0, cron + ' ' + jobs.join(',')) } catch (x) {}
-  for (const j of jobs) { try { out[j] = await (j === 'streams' ? streamsJob(env, B) : j === 'report' ? runHourly(env, false, B) : j === 'pay' ? syncPayAuto(env, B) : j === 'cpay' ? cpayJob(env, B) : j === 'crask' ? crAskJob(env, B) : j === 'bcplan' ? bcPlanTick(env, B) : j === 'names' ? syncNames(env, B) : j === 'modmail' ? modMailJob(env, B) : j === 'rev' ? revJob(env, B) : j === 'care' ? careTick(env, B) : j === 'insights' ? insightsJob(env, B) : j === 'bank' ? bankJob(env, B) : j === 'efir' ? efirJob(env, B) : j === 'evq' ? evTick(env) : j === 'efsig' ? kinAutoLive(env, msNow()) : j === 'gcretry' ? efLeadRetryTick(env, B, 20) : j === 'formq' ? evFormTick(env, B, 10) : j === 'gcusers' ? evGcTick(env, B, 50) : j === 'formst' ? (new Date(msNow()).getUTCMinutes() % 10 ? { skip: 'min' } : evFormStatus(env, B, 10)) : j === 'tgq' ? ((await tgqPaid(env)) ? tgqDrain(env, 'cron', B) : { skip: 'free' }) : j === 'efkin' ? kinRecJob(env, B) : j === 'evgc' ? evGcTick(env, B) : j === 'evform' ? evFormTick(env, B) : j === 'evfst' ? evFormStatus(env, B) : j === 'prep' ? prepJob(env, B) : j === 'digest' ? digestJob(env, B) : j === 'urgent' ? urgentJob(env, B) : curJob(env, B)) }
+  for (const j of jobs) { try { out[j] = await (j === 'streams' ? streamsJob(env, B).then(async r => { try { r = Object.assign({}, r, { keys: await keysJob(env, B) }) } catch (e) { r = Object.assign({}, r, { keysErr: String(e.message || e).slice(0, 120) }) } return r }) : j === 'report' ? runHourly(env, false, B) : j === 'pay' ? syncPayAuto(env, B) : j === 'cpay' ? cpayJob(env, B) : j === 'crask' ? crAskJob(env, B) : j === 'bcplan' ? bcPlanTick(env, B) : j === 'names' ? syncNames(env, B) : j === 'modmail' ? modMailJob(env, B) : j === 'rev' ? revJob(env, B) : j === 'care' ? careTick(env, B) : j === 'insights' ? insightsJob(env, B) : j === 'bank' ? bankJob(env, B) : j === 'efir' ? efirJob(env, B) : j === 'evq' ? evTick(env) : j === 'efsig' ? kinAutoLive(env, msNow()) : j === 'gcretry' ? efLeadRetryTick(env, B, 20) : j === 'formq' ? evFormTick(env, B, 10) : j === 'gcusers' ? evGcTick(env, B, 50) : j === 'formst' ? (new Date(msNow()).getUTCMinutes() % 10 ? { skip: 'min' } : evFormStatus(env, B, 10)) : j === 'tgq' ? ((await tgqPaid(env)) ? tgqDrain(env, 'cron', B) : { skip: 'free' }) : j === 'efkin' ? kinRecJob(env, B) : j === 'evgc' ? evGcTick(env, B) : j === 'evform' ? evFormTick(env, B) : j === 'evfst' ? evFormStatus(env, B) : j === 'prep' ? prepJob(env, B) : j === 'digest' ? digestJob(env, B) : j === 'urgent' ? urgentJob(env, B) : curJob(env, B)) }
     catch (e) { out[j] = { err: String(e && e.message || e) }; try { await logIt(env, 'cron-' + j + '-err', 0, out[j].err) } catch (x) {} } }
   if (B.n >= B.max - 3) try { await logIt(env, 'cron-budget', 0, (cron || '?') + ' · ' + B.n + ' запросов') } catch (x) {}
   return out }
@@ -2375,20 +2387,25 @@ async function ptestApi(env, req) { let o = {}; try { o = JSON.parse(await req.t
    Оплата (в т. ч. частичная) видна в выгрузке платежей (pay, статус «Получен», колонка «Заказ») → cron cpay добавляет в группы (users import, refresh_if_exists) и ставит срок.
    Срок вышел → бот пишет админам, из каких групп убрать (снятие групп через API заменяет весь список групп ученика — делаем вручную, чтобы не задеть чужие). ---------- */
 const CPAY_ITEMS = [
-  { id: 'all', t: 'Весь курс AI-креатор 3.0 (закрытая группа 25.11)', g: '3.0 — Закрытая группа 25.11', k: 'course' },
-  { id: 't_base', t: 'Тариф: Базовый', g: '3.0 — Базовый', k: 'tariff' },
-  { id: 't_prem', t: 'Тариф: Премиум', g: '3.0 — Премиум', k: 'tariff' },
-  { id: 't_amz', t: 'Тариф: Премиум Амазон', g: '3.0 — Премиум Амазон', k: 'tariff' },
-  { id: 'm00', t: 'Модуль 00 — Точка входа', g: '3.0 доступ — Модуль 00 Точка входа', k: 'mod' },
-  { id: 'm01', t: 'Модуль 01 — Инструментарий креатора', g: '3.0 доступ — Модуль 01 Инструментарий креатора', k: 'mod' },
-  { id: 'm02', t: 'Модуль 02 — Архитектура визуала', g: '3.0 доступ — Модуль 02 Архитектура визуала', k: 'mod' },
-  { id: 'm03', t: 'Модуль 03 — Генеративные системы', g: '3.0 доступ — Модуль 03 Генеративные системы', k: 'mod' },
-  { id: 'm04', t: 'Модуль 04 — Поток клиентов', g: '3.0 доступ — Модуль 04 Поток клиентов', k: 'mod' },
-  { id: 'm05', t: 'Модуль 05 — Генеративная фотолаборатория', g: '3.0 доступ — Модуль 05 Фотолаборатория', k: 'mod' },
-  { id: 'm06', t: 'Модуль 06 — Инфографика с нейросетями', g: '3.0 доступ — Модуль 06 Инфографика', k: 'mod' },
-  { id: 'amz', t: 'Amazon — выход на Amazon', g: '3.0 доступ — Amazon', k: 'mod' },
-  { id: 'm07', t: 'Модуль 07 — Сайты будущего', g: '3.0 доступ — Модуль 07 Сайты будущего', k: 'mod' },
-  { id: 'm08', t: 'Модуль 08 — Генерация AI-видео', g: '3.0 доступ — Модуль 08 AI-видео', k: 'mod' },
+  /* s — поток (вкладка кабинета менеджера): zg — закрытая группа 25.11, jan — поток 11.01; без s — для любого */
+  { id: 'all', t: 'Весь курс AI-креатор 3.0 (закрытая группа 25.11)', g: '3.0 — Закрытая группа 25.11', k: 'course', s: 'zg' },
+  { id: 'jall', t: 'Весь курс AI-креатор 3.0 (поток 11.01)', g: '3.0 — Поток 11.01', k: 'course', s: 'jan' },
+  { id: 'jt_base', t: 'Тариф: Базовый', g: '3.0 — Поток 11.01 · Базовый', k: 'tariff', s: 'jan' },
+  { id: 'jt_prem', t: 'Тариф: Премиум', g: '3.0 — Поток 11.01 · Премиум', k: 'tariff', s: 'jan' },
+  { id: 'jt_amz', t: 'Тариф: Премиум Амазон', g: '3.0 — Поток 11.01 · Премиум Амазон', k: 'tariff', s: 'jan' },
+  { id: 't_base', t: 'Тариф: Базовый', g: '3.0 — Базовый', k: 'tariff', s: 'zg' },
+  { id: 't_prem', t: 'Тариф: Премиум', g: '3.0 — Премиум', k: 'tariff', s: 'zg' },
+  { id: 't_amz', t: 'Тариф: Премиум Амазон', g: '3.0 — Премиум Амазон', k: 'tariff', s: 'zg' },
+  { id: 'm00', t: 'Модуль 00 — Точка входа', g: '3.0 доступ — Модуль 00 Точка входа', k: 'mod', s: 'zg' },
+  { id: 'm01', t: 'Модуль 01 — Инструментарий креатора', g: '3.0 доступ — Модуль 01 Инструментарий креатора', k: 'mod', s: 'zg' },
+  { id: 'm02', t: 'Модуль 02 — Архитектура визуала', g: '3.0 доступ — Модуль 02 Архитектура визуала', k: 'mod', s: 'zg' },
+  { id: 'm03', t: 'Модуль 03 — Генеративные системы', g: '3.0 доступ — Модуль 03 Генеративные системы', k: 'mod', s: 'zg' },
+  { id: 'm04', t: 'Модуль 04 — Поток клиентов', g: '3.0 доступ — Модуль 04 Поток клиентов', k: 'mod', s: 'zg' },
+  { id: 'm05', t: 'Модуль 05 — Генеративная фотолаборатория', g: '3.0 доступ — Модуль 05 Фотолаборатория', k: 'mod', s: 'zg' },
+  { id: 'm06', t: 'Модуль 06 — Инфографика с нейросетями', g: '3.0 доступ — Модуль 06 Инфографика', k: 'mod', s: 'zg' },
+  { id: 'amz', t: 'Amazon — выход на Amazon', g: '3.0 доступ — Amazon', k: 'mod', s: 'zg' },
+  { id: 'm07', t: 'Модуль 07 — Сайты будущего', g: '3.0 доступ — Модуль 07 Сайты будущего', k: 'mod', s: 'zg' },
+  { id: 'm08', t: 'Модуль 08 — Генерация AI-видео', g: '3.0 доступ — Модуль 08 AI-видео', k: 'mod', s: 'zg' },
   { id: 'sprint', t: 'Бонус: Спринт', g: 'Спринт', k: 'bonus' },
   { id: 'practicum', t: 'Бонус: Практикум по дизайну карточек', g: 'Практикум — доступ', k: 'bonus' },
   { id: 'camp', t: 'Бонус: Design Camp', g: 'Дизайн кэмп — доступ', k: 'bonus' }];
@@ -2421,7 +2438,7 @@ async function cpayApi(env, req, path) { const u = new URL(req.url); let o = {};
   /* проверка ключа записи без создания объектов: импорт заказа без почты → GetCourse отвечает ошибкой проверки (ключ верный) или «ключ неверный» */
   if (path === '/pay/run') { if (!(ss && ss.role === 'admin')) return json(req, { ok: false, err: 'Только Роман' }, 403); return json(req, { ok: true, r: await cpayJob(env, budget(30)) }) }
   if (path === '/pay/ping') { if (!env.GC_KEY_W) return json(req, { ok: false, key: false }); const j = await gcImport(env, 'deals', { user: {}, system: {}, deal: {} }); return json(req, { ok: true, key: true, gc: { success: j.success, err: String(j.error_message || (j.result && j.result.error_message) || '').slice(0, 200) } }) }
-  if (path === '/pay/catalog') return json(req, { ok: true, items: CPAY_ITEMS.map(x => ({ id: x.id, t: x.t, k: x.k })), terms: Object.entries(CPAY_TERMS).map(([id, v]) => ({ id, t: v[1], days: v[0] })), key: !!env.GC_KEY_W });
+  if (path === '/pay/catalog') return json(req, { ok: true, items: CPAY_ITEMS.map(x => ({ id: x.id, t: x.t, k: x.k, s: x.s || null })), terms: Object.entries(CPAY_TERMS).map(([id, v]) => ({ id, t: v[1], days: v[0] })), key: !!env.GC_KEY_W });
   if (path === '/pay/list') { const L = await qAll(env.DB.prepare('SELECT id, num, email, name, items, days, sum, note, link, st, at, paid, paid_at, until FROM cpay ORDER BY id DESC LIMIT 50')); return json(req, { ok: true, list: L.map(x => Object.assign(x, { items: JSON.parse(x.items || '[]') })) }) }
   if (path === '/pay/create' && req.method === 'POST') {
     const email = String(o.email || '').trim().toLowerCase(), name = bStr(o.name, 80), phone = bStr(o.phone, 30), note = bStr(o.note, 300), sum = Math.round(+o.sum * 100) / 100, term = CPAY_TERMS[o.term] ? o.term : '';
