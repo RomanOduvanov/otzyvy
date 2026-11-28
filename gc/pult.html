@@ -362,7 +362,7 @@ a.b1,a.b2{text-decoration:none}
 <script src="bank.js?v=20"></script>
 <script src="efir.js?v=53"></script>
 <script src="efir-host.js?v=53"></script>
-<script src="feed.js?v=11"></script>
+<script src="feed.js?v=12"></script>
 <script>
 (function(){
 var MA=/[?&]ma=1\b/.test(location.search),EMB=MA||/[?&]embed=1/.test(location.search);if(MA)document.documentElement.classList.add('ma');
@@ -704,7 +704,9 @@ function chOpenU(u,name,text){CHS.u=+u;CHS.name=name||'';CHS.j=null;CHS.pend=[];
   $('chFile').onchange=function(){var f=this.files&&this.files[0];this.value='';if(!f)return;chFile(f,function(a,err){if(!a){toast(err);return}CHS.att=a;var A=$('chAt');A.innerHTML=(/^image/.test(a.mime)?'<img src="'+a.data+'" alt="">':'📄')+'<span>'+esc(a.name)+' · '+Math.max(1,Math.round(a.size/1024))+' КБ</span><button class="sb" id="chAX">Убрать</button>';A.classList.remove('hid');$('chAX').onclick=function(){CHS.att=null;A.classList.add('hid');up()};up()})};
   $('chM').onclick=function(e){var b=e.target.closest('[data-re]');if(!b)return;var p=CHS.pend.filter(function(x){return x.lid===b.getAttribute('data-re')})[0];if(p){p.st='up';chDraw(1);chPost(p)}};
   chList();chMsgs(1)}
-function chMsgs(first){var u=CHS.u;rapi('/chat/list?u='+u).then(function(j){if(u!==CHS.u||!$('chM'))return;if(j.nf){$('chM').innerHTML='<div class="chE"><b>Чат ещё не&nbsp;заработал</b><span class="muted">Сервер чатов обновляется.</span></div>';return}
+/* 29.11 (Роман: «сообщения и реакции исчезают»): старый ответ опроса (ушёл до отправки/реакции или обогнан новым) не затирает чат */
+var CHQV={s:0,a:0,m:0};
+function chMsgs(first){var u=CHS.u,my=++CHQV.s,m0=CHQV.m;rapi('/chat/list?u='+u).then(function(j){if(u!==CHS.u||!$('chM'))return;if(my<CHQV.a||m0!==CHQV.m)return;CHQV.a=my;if(j&&j.ok&&CHS.j&&CHS.j.msgs&&j.msgs&&CHS.j.student&&j.student&&+CHS.j.student.uid===+j.student.uid){var mx=j.msgs.reduce(function(a,m){return Math.max(a,+m.id||0)},0);CHS.j.msgs.forEach(function(m){if(+m.id>mx)j.msgs.push(m)})}if(j.nf){$('chM').innerHTML='<div class="chE"><b>Чат ещё не&nbsp;заработал</b><span class="muted">Сервер чатов обновляется.</span></div>';return}
     if(!j.ok){if(first)$('chM').innerHTML='<div class="chE dn">'+esc(j.err||'Чат не открылся')+'</div>';return}CHS.j=j;if(j.student&&j.student.name&&j.student.name!==CHS.name){CHS.name=j.student.name;$('chNm').textContent=j.student.name;var av=document.querySelector('.chH .kav');if(av)av.outerHTML=kAv(CHS.name,40)}chDraw(first);
     if((j.msgs||[]).some(function(m){return m.dir==='in'&&!m.read}))rapi('/chat/read',{method:'POST',body:JSON.stringify({u:u})}).then(function(){var d=(CHS.L||[]).filter(function(x){return +x.uid===u})[0];if(d){d.unread=0;chList()}})}).catch(function(){if(first&&$('chM'))$('chM').innerHTML='<div class="chE dn">Нет связи</div>'})}
 function chFH(f){if(!f||!f.id)return '';return /^image\//.test(f.mime||'image/')?'<span class="chImW"><img class="chIm" data-fid="'+esc(f.id)+'" alt="'+esc(f.name||'')+'"><button type="button" class="chDlb" data-dli="'+esc(f.id)+'" data-n="'+esc(f.name||'image.jpg')+'" aria-label="Скачать картинку" title="Скачать"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg></button></span>':'<a class="chFl" href="#" data-dl="'+esc(f.id)+'" data-n="'+esc(f.name||'Файл')+'">📄 '+esc(f.name||'Файл')+'<i>Скачать</i></a>'}
@@ -736,7 +738,7 @@ function chDraw(down){var M=$('chM');if(!M||!CHS.j)return;var sg=chSig();if(!dow
 var CHPE=['👍','❤️','🔥','😂','😮','😢','🙏'],CHPX=['👎','👏','🎉','🤔','💯','👀','😍','🤝'];
 function chReH(m){var R=m.re||[];if(!R.length)return '';return '<span class="chRe">'+R.map(function(g){return '<button type="button" class="chRc'+(g.me?' me':'')+'" data-rc="'+esc(g.e)+'" data-m="'+(+m.id)+'">'+esc(g.e)+(g.n>1?'<b>'+g.n+'</b>':'')+'</button>'}).join('')+'</span>'}
 function chPkX(){var p=document.getElementById('chPk');if(p)p.remove()}
-function chReact(mid,e){chPkX();var u=CHS.u;rapi('/chat/react',{method:'POST',body:JSON.stringify({u:u,mid:mid,e:e})}).then(function(j){if(u!==CHS.u||!CHS.j)return;if(j&&j.ok){(CHS.j.msgs||[]).forEach(function(m){if(+m.id===+mid)m.re=j.re});chDraw()}else toast((j&&j.err)||'Реакция не поставилась')}).catch(function(){toast('Нет связи')})}
+function chReact(mid,e){chPkX();var u=CHS.u;CHQV.m++;rapi('/chat/react',{method:'POST',body:JSON.stringify({u:u,mid:mid,e:e})}).then(function(j){CHQV.m++;if(u!==CHS.u||!CHS.j)return;if(j&&j.ok){(CHS.j.msgs||[]).forEach(function(m){if(+m.id===+mid)m.re=j.re});chDraw()}else toast((j&&j.err)||'Реакция не поставилась')}).catch(function(){toast('Нет связи')})}
 function chPick(mid,bub){chPkX();var p=document.createElement('div');p.id='chPk';p.setAttribute('role','menu');p.innerHTML=CHPE.map(function(x){return '<button type="button" data-pe="'+x+'">'+x+'</button>'}).join('')+'<button type="button" class="mo" data-pmo aria-label="Ещё реакции">⌄</button>';document.body.appendChild(p);
   var pos=function(){var r=bub.getBoundingClientRect(),w=p.offsetWidth,hh=p.offsetHeight,x=Math.max(8,Math.min(innerWidth-w-8,bub.classList.contains('o')?r.right-w:r.left)),y=r.top-hh-8;if(y<8)y=r.bottom+8;p.style.left=x+'px';p.style.top=y+'px'};pos();
   p.addEventListener('click',function(ev){ev.stopPropagation();var b=ev.target.closest('[data-pe]');if(b){chReact(mid,b.getAttribute('data-pe'));return}var mo=ev.target.closest('[data-pmo]');if(mo){mo.remove();p.insertAdjacentHTML('beforeend',CHPX.map(function(x){return '<button type="button" data-pe="'+x+'">'+x+'</button>'}).join(''));pos()}})}
@@ -755,7 +757,7 @@ function chSend(){var t=$('chT'),a=CHS.att,x=t.value.trim();if(!x&&!a)return;var
 function chPost(p){var u=CHS.u,b={u:u,text:p.text};if(p.file)b.file={name:p.file.name,mime:p.file.mime,data:p.file.data};
   new Promise(function(res,rej){var x=new XMLHttpRequest();x.open('POST',BA+'/chat/send');x.setRequestHeader('Content-Type','application/json');x.setRequestHeader('Authorization','Bearer '+T);x.timeout=60000;
     if(x.upload)x.upload.onprogress=function(e){if(e.lengthComputable&&p.file&&u===CHS.u){p.pc=e.loaded/e.total;chDraw()}};x.onload=function(){var j=null;try{j=JSON.parse(x.responseText)}catch(e){}res(j||{ok:false})};x.onerror=x.ontimeout=function(){rej(0)};x.send(JSON.stringify(b))})
-  .then(function(j){if(u!==CHS.u)return;if(j&&j.ok){CHS.pend.splice(CHS.pend.indexOf(p),1);if(j.msg&&CHS.j){CHS.j.msgs=CHS.j.msgs||[];if(!CHS.j.msgs.some(function(m){return m.id===j.msg.id}))CHS.j.msgs.push(j.msg)}chDraw(1);chDlg()}else{p.st='err';chDraw(1)}}).catch(function(){if(u===CHS.u){p.st='err';chDraw(1)}})}
+  .then(function(j){CHQV.m++;if(u!==CHS.u)return;if(j&&j.ok){CHS.pend.splice(CHS.pend.indexOf(p),1);if(j.msg&&CHS.j){CHS.j.msgs=CHS.j.msgs||[];if(!CHS.j.msgs.some(function(m){return m.id===j.msg.id}))CHS.j.msgs.push(j.msg)}chDraw(1);chDlg()}else{p.st='err';chDraw(1)}}).catch(function(){if(u===CHS.u){p.st='err';chDraw(1)}})}
 /* ---- «Кураторы» (8.2, только админ) ---- */
 function cuLoad(){var B=$('cuBox');B.innerHTML='<div class="card muted">Загружаю…</div>';rapi('/cur/admin').then(function(a){if(a&&!a.nf&&a.ok!==false)XK.adm=a;cuDraw(a&&a.nf)}).catch(function(){cuDraw(1)})}
 function cuDraw(nf){var B=$('cuBox'),a=XK.adm||{},st=(STALL&&STALL.curators)||[],rows=curList().map(function(c){var r=admRow(c.id)||{},s=st.filter(function(x){return x.id===c.id})[0]||{};
