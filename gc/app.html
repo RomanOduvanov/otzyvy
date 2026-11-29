@@ -342,7 +342,7 @@ html.fs .k-chs.k-so{display:none}html.fs .k-chs .k-cst{display:none}html.fs .k-c
 .k-chq{display:flex;gap:6px;overflow-x:auto;padding:8px 12px 0;scrollbar-width:none}.k-chq::-webkit-scrollbar{display:none}
 .k-chq button{height:34px;padding:0 12px;border-radius:99px;background:#1f1f26;border:1px solid rgba(255,255,255,.08);font-size:13px;color:rgba(255,255,255,.75);white-space:nowrap;flex:none}
 .k-att{display:flex;align-items:center;gap:10px;margin:8px 12px 0;padding:6px;border-radius:12px;background:rgba(255,255,255,.05);font-size:13px;color:var(--ink2)}.k-att img{width:54px;height:40px;border-radius:8px;object-fit:cover}.k-att span{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.k-chi{display:flex;gap:8px;align-items:flex-end;padding:8px 12px calc(10px + var(--sb))}
+.k-chi{display:flex;gap:8px;align-items:flex-end;padding:8px 12px calc(10px + var(--sb))}.k-vr{display:flex;align-items:center;gap:10px;padding:10px 12px calc(12px + var(--sb));font-size:14px}.k-vr i{width:10px;height:10px;border-radius:50%;background:#ff5a5a;animation:kRec 1s infinite}.k-vr span{flex:1}.k-vr button{border:0;border-radius:12px;padding:10px 14px;font:inherit;background:rgba(255,255,255,.1);color:#fff}#kChVrGo{background:linear-gradient(180deg,#fef8ff,#fccbff);color:#602364}@keyframes kRec{50%{opacity:.3}}.k-au{display:block;width:240px;max-width:100%;height:40px;margin:2px 0 4px}
 .k-chi textarea{flex:1;min-width:0;height:44px;min-height:44px;max-height:130px;resize:none;border-radius:14px;background:var(--s1);border:1px solid rgba(255,255,255,.14);color:#fff;font:inherit;font-size:16px;line-height:1.3;padding:11px 14px;outline:none}
 .k-chi textarea:focus{border-color:rgba(195,139,255,.55)}
 .k-ib{width:44px;height:44px;border-radius:14px;background:#1f1f26;display:grid;place-items:center;flex:none;color:rgba(255,255,255,.8);cursor:pointer}
@@ -387,13 +387,13 @@ var st=document.createElement('style');st.textContent='body,button,input,textare
 <button data-t="bank"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="6" width="18" height="13" rx="3"/><path d="M3 10h18M16 15h2"/></svg><em>Банк</em></button>
 <button data-t="more"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/></svg><em>Ещё</em></button>
 </nav>
-<script src="efir.js?v=53"></script>
+<script src="efir.js?v=54"></script>
 <script src="bank.js?v=20"></script>
 <script>
 (function(){
 /* 01.11 (Роман: «в апке не изменилось») — Telegram держит старую копию приложения в кэше. При запуске сверяем версию с сервером:
    если вышла новая — один раз перезагружаемся на неё (адрес с ?v=, хеш Telegram с данными входа сохраняем). APPV меняется при каждой выкладке. */
-var APPV='202611281708';(function(){try{var k='maV',done=sessionStorage.getItem(k);fetch('app.html?vc='+Date.now(),{cache:'no-store'}).then(function(r){return r.ok?r.text():''}).then(function(t){var m=t.match(/var APPV='(\d{12})'/);if(!m||m[1]<=APPV||done===m[1])return;sessionStorage.setItem(k,m[1]);var q=location.search.replace(/([?&])v=\d+&?/,'$1').replace(/[?&]$/,'');location.replace(location.pathname+(q?q+'&':'?')+'v='+m[1]+location.hash)}).catch(function(){})}catch(e){}})();
+var APPV='202611291314';(function(){try{var k='maV',done=sessionStorage.getItem(k);fetch('app.html?vc='+Date.now(),{cache:'no-store'}).then(function(r){return r.ok?r.text():''}).then(function(t){var m=t.match(/var APPV='(\d{12})'/);if(!m||m[1]<=APPV||done===m[1])return;sessionStorage.setItem(k,m[1]);var q=location.search.replace(/([?&])v=\d+&?/,'$1').replace(/[?&]$/,'');location.replace(location.pathname+(q?q+'&':'?')+'v='+m[1]+location.hash)}).catch(function(){})}catch(e){}})();
 var API='https://oduvanov-api.romanoduvanov52.workers.dev', GC='https://oduvanovroman.getcourse.ru', TGW=window.Telegram&&Telegram.WebApp, T=null, HOME=null, TOP=null, IMG=null, BUSY=false, CUR='learn';
 var MCOV={935917160:'ma/m01.jpg',935917165:'ma/m02.jpg',935917169:'ma/m03.jpg',935917170:'ma/m04.jpg'}, RIMG={'Новичок':'r1','Джуниор':'r2','Фрилансер':'r3','Арт-директор':'r4','Владелец студии':'r5','Дизайнер-миллионер':'r6'};
 var MON=['января','февраля','марта','апреля','мая','июня','июля','августа','сентября','октября','ноября','декабря'],MS=['янв','фев','мар','апр','мая','июн','июл','авг','сен','окт','ноя','дек'],WD=['воскресенье','понедельник','вторник','среда','четверг','пятница','суббота'];
@@ -875,7 +875,7 @@ function pTrain(){var m=HOME.me,mods=HOME.modules||[],pr=m.total?Math.round((m.l
 /* ---------- 27.10: пульт куратора внутри приложения (gc/pult.html во фрейме, вход по staff-сессии приложения, без сайта GetCourse) ---------- */
 var PF=null;
 function pPult(){if(!T||!T.staff){alertCard('Пульт доступен команде школы');return}
-  page(T.staff.role==='admin'?'Кураторы':'Пульт куратора','<div class="pfw"><iframe id="pfI" title="Пульт куратора" src="pult.html?ma=1&v=6" allow="clipboard-write"></iframe></div>',function(v){var f=v.querySelector('#pfI'),hd=v.querySelector('.pgh');PF=f;
+  page(T.staff.role==='admin'?'Кураторы':'Пульт куратора','<div class="pfw"><iframe id="pfI" title="Пульт куратора" src="pult.html?ma=1&v=7" allow="clipboard-write"></iframe></div>',function(v){var f=v.querySelector('#pfI'),hd=v.querySelector('.pgh');PF=f;
     var fit=function(){if(!f.isConnected)return;var b=Math.max(0,Math.round(hd.getBoundingClientRect().bottom+6)),tb=$('tabs').getBoundingClientRect().top||innerHeight;f.style.top=b+'px';f.style.height=Math.max(200,Math.round(tb-b))+'px'};fit();setTimeout(fit,60);addEventListener('resize',fit);ldOn();f.onload=function(){ldOff()}})}
 addEventListener('message',function(e){if(!PF||e.source!==PF.contentWindow||!e.data)return;var d=e.data;
   if(d.ecoNeedAuth){var send=function(){try{PF.contentWindow.postMessage({ecoAuth:T&&T.staff?{s:T.staff.s}:null},'*')}catch(x){}};if(d.force){T=null;try{sessionStorage.removeItem('maT')}catch(x){}auth().then(send,send)}else send();return}
@@ -1091,7 +1091,7 @@ function chMount(v){if(!CH)return;var o=CH.o,c=o.me==='student'?cInfo(CHJ):null;
   S.onclick=function(e){var b=e.target.closest('[data-c]');if(!b)return;hap();if(b.getAttribute('data-c')==='va')vaPick(o.u,o.name);else{BANKU=o.u;BANKM=0;STB=null;$('v-bank').innerHTML='';tab('bank')}};
   $('kChB').innerHTML=VW?'<div class="k-ro">'+ic('eye',16)+'<span>Только просмотр: писать за&nbsp;ученика нельзя</span></div>'
     :(o.me==='student'?'<div class="k-chq" id="kChQ">'+QT.map(function(q,i){return '<button data-q="'+i+'">'+q.replace(/ (по|не) /,' $1 ')+'</button>'}).join('')+'</div>':'')
-    +'<div class="k-rpl hid" id="kChR"><span></span><button aria-label="Не отвечать" onclick="KRPL=0;this.parentNode.classList.add(\'hid\')">×</button></div><div class="k-att hid" id="kChA"></div><div class="k-chi"><label class="k-ib" aria-label="Прикрепить картинку или PDF">'+ic('clip',20)+'<input type="file" accept="image/*,application/pdf" id="kChF" class="hid"></label><textarea id="kChT" rows="1" maxlength="4000" placeholder="'+(c?'Напиши '+esc(kDat(c.first))+'…':'Сообщение')+'"></textarea><button class="k-sn" id="kChGo" aria-label="Отправить" disabled>'+ic('up',18)+'</button></div>';
+    +'<div class="k-rpl hid" id="kChR"><span></span><button aria-label="Не отвечать" onclick="KRPL=0;this.parentNode.classList.add(\'hid\')">×</button></div><div class="k-att hid" id="kChA"></div><div class="k-chi"><label class="k-ib" aria-label="Прикрепить картинку или PDF">'+ic('clip',20)+'<input type="file" accept="image/*,application/pdf" id="kChF" class="hid"></label><textarea id="kChT" rows="1" maxlength="4000" placeholder="'+(c?'Напиши '+esc(kDat(c.first))+'…':'Сообщение')+'"></textarea>'+(window.MediaRecorder?'<button type="button" class="k-ib k-mic" id="kChMic" aria-label="Голосовое сообщение"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>':'')+'<button class="k-sn" id="kChGo" aria-label="Отправить" disabled>'+ic('up',18)+'</button></div><div class="k-vr hid" id="kChVr"><i></i><span id="kChVrT">Запись 0:00</span><button type="button" id="kChVrGo">Отправить</button><button type="button" id="kChVrX">Отмена</button></div>';
   $('kChL').onclick=chClick;
   (function(L){var lp=0;L.addEventListener('touchstart',function(e){var bu=e.target.closest('.k-b[data-mid]');if(!bu||VW||e.target.closest('.k-rc,a,img,button'))return;clearTimeout(lp);lp=setTimeout(function(){try{TGW.HapticFeedback.impactOccurred('medium')}catch(x){}kPicker(bu.getAttribute('data-mid'),bu)},450)},{passive:true});
     ['touchend','touchmove','touchcancel'].forEach(function(t){L.addEventListener(t,function(){clearTimeout(lp)},{passive:true})});L.addEventListener('scroll',kClose,{passive:true});
@@ -1125,7 +1125,7 @@ function chEmpty(k,err){var o=CH.o,c=o.me==='student'?cInfo(CHJ):null,L=$('kChL'
   else h='<div class="k-hi0"><span class="k-ic r" style="width:64px;height:64px;border-radius:99px">'+ic(k==='net'?'wifi':'alert',28)+'</span><b>'+(k==='net'?'Нет связи':'Чат не&nbsp;открылся')+'</b><span>'+(err?esc(err):'Проверь интернет и&nbsp;попробуй ещё раз&nbsp;— сообщения не&nbsp;потеряются.')+'</span><button class="btn" data-x="re">Повторить</button></div>';
   L.innerHTML=h;var go=$('kChGo');if(go&&k==='nf'){go.disabled=true;$('kChT').disabled=true}}
 function chMine(m){return CH.o.me==='student'?m.dir==='in':m.dir==='out'}
-function chFileH(f,m){if(!f||!f.id)return '';if(/^image\//.test(f.mime||'image/'))return '<img class="k-im" data-fid="'+esc(f.id)+'" alt="'+esc(f.name||'Картинка')+'">';return '<button class="k-fl" data-f="'+esc(f.id)+'">'+ic('doc',18)+'<span>'+esc(f.name||'Файл')+'</span></button>'}
+function chFileH(f,m){if(!f||!f.id)return '';if(/^audio\//.test(f.mime||''))return '<audio class="k-au" controls preload="none" data-afid="'+esc(f.id)+'"></audio>';if(/^image\//.test(f.mime||'image/'))return '<img class="k-im" data-fid="'+esc(f.id)+'" alt="'+esc(f.name||'Картинка')+'">';return '<button class="k-fl" data-f="'+esc(f.id)+'">'+ic('doc',18)+'<span>'+esc(f.name||'Файл')+'</span></button>'}
 function chDraw(down,keepTop){var C=CH,L=$('kChL');if(!L)return;var o=C.o,c=o.me==='student'?cInfo(CHJ):null,nearB=L.scrollHeight-L.scrollTop-L.clientHeight<90,oldH=L.scrollHeight,h='',day='',M=C.msgs.slice().sort(function(a,b){return kT(a.at)-kT(b.at)}),st=C.j&&C.j.student||{};
   var av=function(){return o.me==='student'?(c&&c.ph?'<img class="k-av" src="'+esc(c.ph)+'" alt="">':'<span class="k-av"></span>'):rav({name:st.name||o.name},30)};
   if(C.more)h+='<button class="k-more" data-x="older">Показать раньше</button>';
@@ -1144,7 +1144,22 @@ function chDraw(down,keepTop){var C=CH,L=$('kChL');if(!L)return;var o=C.o,c=o.me
   L.innerHTML=h;chImgs(L);
   if(keepTop)L.scrollTop=L.scrollHeight-oldH;else if(down||nearB)L.scrollTop=L.scrollHeight}
 var CHIMG={};
-function chImgs(L){L.querySelectorAll('img[data-fid]').forEach(function(im){var id=im.getAttribute('data-fid'),u=CHIMG[id];if(u){im.src=u;return}if(u===0)return;CHIMG[id]=0;
+/* 29.11 (Антон: «гс в лс»): голосовые в чате — плеер и запись (MediaRecorder, до 5 минут) */
+function chAus(L){L.querySelectorAll('audio[data-afid]').forEach(function(au){var id=au.getAttribute('data-afid'),u=CHIMG['a'+id];if(u){au.src=u;return}if(u===0)return;CHIMG['a'+id]=0;
+  var q='/chat/file?id='+encodeURIComponent(id)+(CH&&CH.o.u?'&u='+CH.o.u:'');_f(API+q,{headers:{Authorization:'Bearer '+(CH&&CH.o.staff&&T.staff?T.staff.s:tok())}}).then(function(r){return r.ok?r.blob():null}).then(function(b){if(!b){delete CHIMG['a'+id];return}CHIMG['a'+id]=URL.createObjectURL(b);document.querySelectorAll('audio[data-afid="'+id+'"]').forEach(function(x){x.src=CHIMG['a'+id]})}).catch(function(){delete CHIMG['a'+id]})})}
+var KVR=null;
+function kVStart(){if(KVR||!CH||VW)return;if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){lToast('Телефон не даёт записать голос');return}
+  navigator.mediaDevices.getUserMedia({audio:true}).then(function(stream){var mt=['audio/webm;codecs=opus','audio/webm','audio/mp4','audio/ogg'].filter(function(x){return MediaRecorder.isTypeSupported&&MediaRecorder.isTypeSupported(x)})[0]||'';
+    var rec=new MediaRecorder(stream,mt?{mimeType:mt,audioBitsPerSecond:24000}:undefined),parts=[];KVR={rec:rec,t0:Date.now(),send:false};
+    rec.ondataavailable=function(e){if(e.data&&e.data.size)parts.push(e.data)};
+    rec.onstop=function(){stream.getTracks().forEach(function(t){t.stop()});var v=KVR;KVR=null;clearInterval(v.iv);if($('kChVr'))$('kChVr').classList.add('hid');var ci=document.querySelector('.k-chi');if(ci)ci.classList.remove('hid');if(!v.send||!parts.length||!CH)return;
+      var type=(rec.mimeType||mt||'audio/webm').split(';')[0],b=new Blob(parts,{type:type});if(b.size>950000){lToast('Голосовое слишком длинное — до 5 минут');return}
+      var r=new FileReader();r.onload=function(){var a={name:'Голосовое.'+(/mp4/.test(type)?'m4a':/ogg/.test(type)?'ogg':'webm'),mime:type,data:String(r.result).replace(/^data:[^,]*;base64,/,'data:'+type+';base64,')};var p={lid:'p'+Date.now(),text:'',file:a,st:'up',pc:0,at:Date.now(),rt:0};CH.pend.push(p);hap();chDraw(1);chPost(p)};r.readAsDataURL(b)};
+    rec.start(1000);var ci=document.querySelector('.k-chi');if(ci)ci.classList.add('hid');$('kChVr').classList.remove('hid');
+    KVR.iv=setInterval(function(){var sec=(Date.now()-KVR.t0)/1000|0;if($('kChVrT'))$('kChVrT').textContent='Запись '+(sec/60|0)+':'+('0'+sec%60).slice(-2);if(sec>=300)kVStop(true)},250)}).catch(function(){lToast('Нет доступа к микрофону — разреши его в настройках')})}
+function kVStop(send){if(!KVR)return;KVR.send=!!send;try{KVR.rec.stop()}catch(e){}}
+document.addEventListener('click',function(e){var t=e.target;if(!t.closest)return;if(t.closest('#kChMic')){e.preventDefault();kVStart()}else if(t.closest('#kChVrGo')){e.preventDefault();kVStop(true)}else if(t.closest('#kChVrX')){e.preventDefault();kVStop(false)}});
+function chImgs(L){chAus(L);L.querySelectorAll('img[data-fid]').forEach(function(im){var id=im.getAttribute('data-fid'),u=CHIMG[id];if(u){im.src=u;return}if(u===0)return;CHIMG[id]=0;
   var q='/chat/file?id='+encodeURIComponent(id)+(CH&&CH.o.u?'&u='+CH.o.u:'');_f(API+q,{headers:{Authorization:'Bearer '+(CH&&CH.o.staff&&T.staff?T.staff.s:tok())}}).then(function(r){return r.ok?r.blob():null}).then(function(b){
     if(!b||!/^image\//.test(b.type)){delete CHIMG[id];im.replaceWith(Object.assign(document.createElement('span'),{className:'k-fl',textContent:'Картинка не загрузилась'}));return}CHIMG[id]=URL.createObjectURL(b);document.querySelectorAll('img[data-fid="'+id+'"]').forEach(function(x){x.src=CHIMG[id]})}).catch(function(){delete CHIMG[id]})})}
 /* 30.10: оценка ответа куратора, отзыв при низкой оценке, реакции, ответ на сообщение */
