@@ -1986,8 +1986,11 @@ async function bankWho(env, req, u) { const t = (req.headers.get('Authorization'
 async function bankUid(env, req, u) { return (await bankWho(env, req, u)).uid }
 async function bankFile(env, uid, kind, ref, f, maxB64) { if (!f || typeof f.data !== 'string') return null;
   const m = f.data.match(/^data:([\w.+-]+\/[\w.+-]+);base64,([A-Za-z0-9+/=]+)$/); if (!m) return null;
-  if (!/^(image\/(jpeg|png|webp|heic|heif|gif)|application\/pdf)$/.test(m[1])) throw new Error('Можно картинку или PDF');
-  if (m[2].length > (maxB64 || 900000)) throw new Error(maxB64 ? 'Файл больше 1,3 МБ — отправь его ведущему в Telegram' : 'Файл больше 650 КБ — сожми или сделай скрин');
+  /* 29.11 (Антон: «гс в лс»): голосовые в чате — audio/webm, ogg, mp4 (Safari), mpeg; до ~950 КБ */
+  const au = kind === 'chat' && /^audio\/(webm|ogg|mp4|mpeg|aac|x-m4a)$/.test(m[1]);
+  if (!au && !/^(image\/(jpeg|png|webp|heic|heif|gif)|application\/pdf)$/.test(m[1])) throw new Error('Можно картинку или PDF');
+  if (au && m[2].length > 1300000) throw new Error('Голосовое слишком длинное — запиши покороче');
+  if (!au && m[2].length > (maxB64 || 900000)) throw new Error(maxB64 ? 'Файл больше 1,3 МБ — отправь его ведущему в Telegram' : 'Файл больше 650 КБ — сожми или сделай скрин');
   const r = await env.DB.prepare('INSERT INTO bank_file (uid, kind, ref, name, mime, size, data, at) VALUES (?,?,?,?,?,?,?,?) RETURNING id').bind(uid, kind, ref, bStr(f.name, 120) || 'файл', m[1], Math.round(m[2].length * 0.75), m[2], new Date().toISOString()).first();
   return r && r.id }
 /* Список учеников для команды: имя, тариф, куратор, поток — из данных рейтинга и таблицы student; доход в рублях. Куратор — только свои. */
@@ -2295,7 +2298,7 @@ async function crAskJob(env, B) { const now = msNow(), hr = msk().getUTCHours();
     await kvPut(env, k, { mid: m.id, at: now }); await logIt(env, 'chat-rask', m.uid, m.cid + ' ' + m.id) }
   return { sent } }
 const CR_LOW = ['Долго отвечал', 'Не помог', 'Отписка, без разбора', 'Непонятно объяснил', 'Грубо'];
-async function chatNotify(env, o, msg) { const body = msg.text ? th(msg.text.slice(0, 1500)) : '📎 ' + (msg.file && /pdf/.test(msg.file.mime || '') ? 'файл' : 'фото');
+async function chatNotify(env, o, msg) { const body = msg.text ? th(msg.text.slice(0, 1500)) : msg.file && /^audio\//.test(msg.file.mime || '') ? '🎙 голосовое сообщение — послушать в чате на платформе' : '📎 ' + (msg.file && /pdf/.test(msg.file.mime || '') ? 'файл' : 'фото');
   if (o.dir === 'in') { if (!o.cid) return; const ct = await env.DB.prepare('SELECT tg_id FROM cur_tg WHERE cid=?').bind(o.cid).first(); if (!ct || !ct.tg_id) return;
     const nm = await stuName(env, o.uid), via = o.via === 'bot' ? ' в боте' : '';
     const j = await tgSend(env, ct.tg_id, '💬 <b>' + th(nm) + ' написал' + fem(nm) + via + '</b>\n' + body, [[{ text: 'Ответить в чате', callback_data: 'chr:' + o.uid }], [{ text: 'Ответить в приложении', url: maLink(env, 'chat_' + o.uid) }], [{ text: 'Ответить на сайте', url: SITE + '/teach/control/stream?fs=chat&u=' + o.uid }]] /* 03.11 (Роман): куратор выбирает, где отвечать */);
@@ -4206,7 +4209,10 @@ async function efirHostApi(env, req, path, u, o, W, now) { if (!W.s) return W.mo
     /* 04.11: выбранные ученики — куратор может отметить только своих */
     if (acc === 'sel') { let ids = [...new Set((Array.isArray(ci.uids) ? ci.uids : []).map(x => +x).filter(x => x > 0))].slice(0, 1000);
       if (!W.adm && ids.length) { const mine = new Set(((await appStudents(env, W.cid)).students || []).map(x => +x.uid)); ids = ids.filter(x => mine.has(x)) }
-      if (!ids.length) return json(req, { ok: false, err: 'Отметь хотя бы одного ученика' }, 400); cfg.uids = ids } else delete cfg.uids;
+      /* 29.11 (Антон): «Поток» в старом пульте — cfg.access {streams, tariffs}, как у нового раздела (efAudUids) */
+      const sa = ci.access && Array.isArray(ci.access.streams) ? ci.access.streams.map(String).filter(x => /^(g\d+|\d+\.\d+)$/.test(x)).slice(0, 20) : [];
+      if (sa.length) { cfg.access = { streams: sa, tariffs: (Array.isArray(ci.access.tariffs) ? ci.access.tariffs : []).map(x => bStr(x, 60)).filter(Boolean).slice(0, 10) }; delete cfg.uids; ids = [] } else delete cfg.access;
+      if (!sa.length && !ids.length) return json(req, { ok: false, err: 'Отметь хотя бы одного ученика' }, 400); if (!sa.length) cfg.uids = ids } else { delete cfg.uids; delete cfg.access }
     cfg.lead = W.adm && ci.lead && bStr(ci.lead.title, 100) ? { on: 1, title: bStr(ci.lead.title, 100), sub: bStr(ci.lead.sub, 160), btn: bStr(ci.lead.btn, 40) || 'Оставить заявку', timer: Math.min(180, Math.max(0, +ci.lead.timer | 0)), url: /^https:\/\//.test(ci.lead.url || '') ? bStr(ci.lead.url, 400) : null, min: ci.lead.min != null && ci.lead.min !== '' ? Math.max(0, +ci.lead.min | 0) : null } : null;
     if (kind === 'auto') { const sd = ci.sched || {}; cfg.sched = { days: (Array.isArray(sd.days) ? sd.days : []).map(Number).filter(x => x >= 0 && x <= 6), times: (Array.isArray(sd.times) ? sd.times : String(sd.times || '').split(/[\s,;]+/)).filter(t => /^\d{1,2}:\d{2}$/.test(t)).slice(0, 6), every: Math.max(0, +sd.every | 0), after: Math.max(0, +sd.after | 0) };
       if (ci.scen != null) { const sc = +ci.scen ? await env.DB.prepare('SELECT id, src_id FROM efir_scen WHERE id=?').bind(+ci.scen).first() : null; cfg.scen = sc ? sc.id : null; if (sc && sc.src_id) { const src = await efGet(env, sc.src_id); if (src) cfg.orig_at = src.at_live || src.start } } }
