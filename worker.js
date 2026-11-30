@@ -535,7 +535,7 @@ async function curRemind(env, B) { const now = Date.now() / 1000 | 0, out = [];
     const ans = await env.DB.prepare('SELECT id FROM cresp WHERE cid=? AND chat=? AND answered >= ?').bind(w.cid, w.chat, w.since).first(); if (ans) { await env.DB.prepare('DELETE FROM cwait WHERE cid=? AND chat=?').bind(w.cid, w.chat).run(); continue }
     const sec = workSec(w.since, now, h), who = th(w.sname || 'Ученик'), c = CURATORS.find(x => x.id === w.cid), since = msk(new Date(w.since * 1000)), sinceT = ('0' + since.getUTCHours()).slice(-2) + ':' + ('0' + since.getUTCMinutes()).slice(-2) + (dayStr(new Date(w.since * 1000)) !== dayStr() ? ' (' + since.getUTCDate() + '.' + ('0' + (since.getUTCMonth() + 1)).slice(-2) + ')' : '');
     const btn = (w.username ? [[{ text: 'Открыть чат', url: 'https://t.me/' + w.username }]] : []).concat([[{ text: '✅ Уже ответил', callback_data: 'cwd:' + w.cid + ':' + w.chat }, { text: 'Ответ не нужен', callback_data: 'cwn:' + w.cid + ':' + w.chat }]]);
-    if (sec >= 14400 && w.reminded < 2) { for (const a of await admins(env)) await tgSend(env, a, '🔴 ' + who + ' ждёт ответа куратора ' + th(c ? c.full : w.cid) + ' с ' + sinceT + ' МСК — уже ' + hrs(sec) + ' рабочего времени.', w.username ? [[{ text: 'Открыть чат', url: 'https://t.me/' + w.username }]] : null);
+    if (sec >= 14400 && w.reminded < 2) { /* 30.11 (Роман: «отключи эти уведомления») — сигнал админам только при kv alerts_wait */ if (await kvGet(env, 'alerts_wait')) for (const a of await admins(env)) await tgSend(env, a, '🔴 ' + who + ' ждёт ответа куратора ' + th(c ? c.full : w.cid) + ' с ' + sinceT + ' МСК — уже ' + hrs(sec) + ' рабочего времени.', w.username ? [[{ text: 'Открыть чат', url: 'https://t.me/' + w.username }]] : null);
       await env.DB.prepare('UPDATE cwait SET reminded=2 WHERE cid=? AND chat=?').bind(w.cid, w.chat).run(); out.push([w.cid, 2]); if (B) B.use(2); continue }
     if (sec >= 7200 && w.reminded < 1) { await tgSend(env, w.tg_id, '⏰ ' + who + ' ждёт твоего ответа с ' + sinceT + ' МСК (' + hrs(sec) + ' рабочего времени). Цель — ответить за 1–2 часа.\nЕсли уже ответил или ответ не нужен — нажми кнопку ниже.', btn);
       await env.DB.prepare('UPDATE cwait SET reminded=1 WHERE cid=? AND chat=?').bind(w.cid, w.chat).run(); out.push([w.cid, 1]); if (B) B.use(1) } }
@@ -1537,7 +1537,7 @@ async function appLoginTg(env, chat, nonce, from) {
   const L = await kvGet(env, 'login:' + nonce); if (!L || L.done) return tgSend(env, chat, 'Ссылка для входа устарела. Обнови страницу пульта и нажми «Войти» ещё раз.');
   if (Date.now() - L.at > 10 * 60e3) return tgSend(env, chat, 'Ссылка для входа устарела (10 минут). Нажми «Войти» ещё раз.');
   if (L.kind === 'student') { const s = await env.DB.prepare('SELECT uid, name FROM student WHERE tg_chat=?').bind(String(chat)).first();
-    if (!s) return tgSend(env, chat, 'Этот Telegram ещё не привязан к кабинету. Открой профиль в кабинете OduvanovSchool → «Подключить Telegram», потом войди ещё раз.');
+    if (!s) return tgSend(env, chat, 'Этот Telegram ещё не привязан к кабинету. Открой кабинет OduvanovSchool → карточка куратора → «Подключить Telegram» (если раньше был подключён другой аккаунт — там будет «Telegram подключён. Сменить аккаунт»: открой эту ссылку здесь), потом войди ещё раз.');
     await kvPut(env, 'login:' + nonce, Object.assign(L, { done: true, chat, role: 'student', uid: s.uid, cid: null, name: s.name || (from && from.first_name) || '' }));
     await logIt(env, 'app-login', s.uid, 'student ' + chat); return tgSend(env, chat, '✅ <b>Вход выполнен.</b> Вернись в браузер — страница откроется сама.') }
   const adm = await env.DB.prepare('SELECT chat FROM tg_admin WHERE chat=?').bind(chat).first();
@@ -3254,7 +3254,7 @@ async function careTick(env, B) { await careEnsure(env); const c = await careCon
   /* долгое молчание в рабочее время */
   if (work) { const ws = (await env.DB.prepare('SELECT * FROM care_dlg WHERE wait_since IS NOT NULL AND notified=0').all()).results || [];
     for (const d of ws) { if (B && !B.ok(2)) break; const sec = workSec(d.wait_since, now, c.hours); if (sec < c.wait * 60) continue;
-      for (const a of await admins(env)) await tgSend(env, a, '🟠 <b>Служба заботы молчит ' + hrs(sec) + '</b>\n' + th(d.name || 'Клиент') + (d.username ? ' (@' + th(d.username) + ')' : '') + ' ждёт ответа. Порог — ' + c.wait + ' мин в рабочее время.');
+      /* 30.11: выключено по просьбе Романа, включить — kv alerts_wait */ if (await kvGet(env, 'alerts_wait')) for (const a of await admins(env)) await tgSend(env, a, '🟠 <b>Служба заботы молчит ' + hrs(sec) + '</b>\n' + th(d.name || 'Клиент') + (d.username ? ' (@' + th(d.username) + ')' : '') + ' ждёт ответа. Порог — ' + c.wait + ' мин в рабочее время.');
       await env.DB.prepare('UPDATE care_dlg SET notified=1 WHERE chat=?').bind(d.chat).run(); out.notified++; if (B) B.use(2) } }
   /* оценка: только законченные диалоги — клиент закрыл разговор (careDone) или тишина ≥ CARE_IDLE; пока клиент ждёт (wait_since) — не оцениваем */
   const tg = (await env.DB.prepare('SELECT * FROM care_dlg WHERE last_out IS NOT NULL AND wait_since IS NULL AND (graded_at IS NULL OR graded_at < last_out OR graded_at < COALESCE(last_in,0)) AND MAX(COALESCE(last_in,0), last_out) < ? ORDER BY last_out DESC LIMIT 12').bind(now - 600).all()).results || [];
