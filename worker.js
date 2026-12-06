@@ -1575,13 +1575,21 @@ async function bcSend(env, s, o) { const cc = appScope(s, o.c), ch = ['tg', 'mai
     await logIt(env, 'broadcast', 0, cc + ' ' + ch + ' tg ' + sent + '/' + toT.length + ' mail ' + msent + '/' + toM.length); return { ok: true, sent, fail, msent, mfail } }
 let BCT = 0;
 async function bcPlanTick(env, B, pid) { if (await tgqPaid(env)) return bcPlanQ(env, B, pid); let P = null; try { P = await env.DB.prepare("SELECT * FROM bc_plan WHERE st IN ('plan','run') AND at <= ? ORDER BY at LIMIT 1").bind(Date.now()).first() } catch (e) { return { skip: 'no table' } } if (!P) return { none: 1 };
-  const d = JSON.parse(P.data || '{}');
-  if (d.efir && !Array.isArray(d.uids)) { const e = await efGet(env, d.efir); if (!e || e.del || ['done', 'rec'].includes(e.status) || (d.kind !== 'efir-s' && e.status === 'live')) { await env.DB.prepare("UPDATE bc_plan SET st='cancel' WHERE id=?").bind(P.id).run(); return { cancel: P.id } }
-    d.uids = await efAudUids(env, e); await env.DB.prepare('UPDATE bc_plan SET data=? WHERE id=?').bind(JSON.stringify(d), P.id).run() }
+  const d = JSON.parse(P.data || '{}'), e = d.efir ? await efGet(env, d.efir) : null, saved = Array.isArray(d.uids);
+  if (d.efir && (!e || e.del || (!saved && (['done', 'rec'].includes(e.status) || (d.kind !== 'efir-s' && e.status === 'live'))))) {
+    await env.DB.prepare("UPDATE bc_plan SET st='cancel' WHERE id=?").bind(P.id).run(); return { cancel: P.id }
+  }
+  if (e && !saved) { d.uids = await efAudUids(env, e); await env.DB.prepare('UPDATE bc_plan SET data=? WHERE id=?').bind(JSON.stringify(d), P.id).run() }
   const U = d.uids || [], part = U.slice(P.done, P.done + 30), s = { role: P.role, cid: P.cid };
   if (!part.length) { await env.DB.prepare("UPDATE bc_plan SET st='done' WHERE id=?").bind(P.id).run(); return { done: P.id } }
-  await env.DB.prepare("UPDATE bc_plan SET st='run', done=? WHERE id=? AND done=?").bind(P.done + part.length, P.id, P.done).run(); /* сначала сдвигаем — повторный тик не отправит ту же пачку */
-  const r = await bcSend(env, s, { c: P.cc, uids: part, ch: d.ch, subj: d.subj, text: d.text, btns: d.btns, bid: 'plan' + P.id, noTg: d.noTg });
+  let send = part;
+  if (saved && efNoticeStream(e)) {
+    const allowed = new Set(await efAudUids(env, e));
+    send = part.filter(uid => allowed.has(+uid));
+  }
+  const claimed = await env.DB.prepare("UPDATE bc_plan SET st='run', done=? WHERE id=? AND done=? AND st IN ('plan','run')").bind(P.done + part.length, P.id, P.done).run();
+  if (!claimed.meta?.changes) return { skip: 'claimed' }; /* повторный тик не отправит ту же пачку */
+  const r = send.length ? await bcSend(env, s, { c: P.cc, uids: send, ch: d.ch, subj: d.subj, text: d.text, btns: d.btns, bid: 'plan' + P.id, noTg: d.noTg }) : { sent: 0 };
   await env.DB.prepare("UPDATE bc_plan SET sent=sent+?, fail=fail+?, msent=msent+?, st=CASE WHEN done>=? THEN 'done' ELSE st END WHERE id=?").bind(r.sent | 0, (r.fail | 0) + (r.mfail | 0), r.msent | 0, U.length, P.id).run();
   if (P.done + part.length >= U.length) await logIt(env, 'bcplan-done', 0, P.cc + ' ' + P.id);
   return { id: P.id, part: part.length, r } }
@@ -3516,12 +3524,19 @@ function efPub(e, now, x) { x = x || {}; const cfg = efJ(e.cfg, {}), S = efState
 /* ---------- 06.11 (Роман: «напоминания об эфире не приходят»): раньше бот напоминал только тем, кто нажал «Напомнить».
    Теперь при планировании эфира создаются 3 рассылки в пульте (bc_plan, видно во «Рассылках»): за сутки, за час и на старте — всем, кому эфир доступен
    (ученики куратора / весь поток / Amazon / выбранные). Получатели считаются в момент отправки. Ведущий нажал «Начать» раньше — стартовая уходит сразу. ---------- */
+/* Старые эфиры Антона для 2.0 часто сохранены как «ученики куратора». Название этой серии уточняет получателей напоминаний, пока не задан явный выбор потока или учеников. */
+function efNoticeStream(e) {
+  const acc = e && (e.tariff || 'all');
+  if (!e || e.kind !== 'live' || e.host_cid !== 'anton' || !['cur', 'all'].includes(acc)) return null;
+  return /(?:^|\s)для\s+(?:2\.0\s+потока|потока\s+2\.0)(?![\p{L}\p{N}]|\.\d)/iu.test(e.title || '') ? '2.0' : null;
+}
 async function efAudUids(env, e) { const cf = efJ(e.cfg, {}), acc = e.tariff || 'all';
   if (acc === 'sel' && cf.access && Array.isArray(cf.access.streams) && cf.access.streams.length) { const S = cf.access.streams, T = cf.access.tariffs || []; return ((await appStudents(env, 'all')).students || []).filter(x => (x.st || []).some(i => S.includes(i)) && (!T.length || T.includes(String(x.tar || '')))).map(x => +x.uid) }
   if (acc === 'sel') return (cf.uids || []).map(Number);
   if (acc === 'open') return [];
   const host = e.host_cid && e.host_cid !== 'admin' ? e.host_cid : null, L = ((await appStudents(env, acc === 'cur' && host ? host : 'all')).students || []);
-  return L.filter(x => acc !== 'amz' || /амазон|amazon/i.test(String(x.tar || ''))).map(x => +x.uid) }
+  const stream = efNoticeStream(e);
+  return L.filter(x => (!stream || (x.st || []).includes(stream)) && (acc !== 'amz' || /амазон|amazon/i.test(String(x.tar || '')))).map(x => +x.uid) }
 async function efPlanSync(env, e) { if (!e || e.kind === 'auto' || e.kind === 'open') return null; const cf = efJ(e.cfg, {}), old = cf.bcp || {}, now = Date.now();
   const ids = Object.values(old).filter(Boolean); if (ids.length) await env.DB.prepare("UPDATE bc_plan SET st='cancel' WHERE st='plan' AND id IN (" + ids.map(() => '?').join(',') + ')').bind(...ids).run();
   const bcp = {}; if (e.del || e.status !== 'plan' || !(e.start > now)) { cf.bcp = bcp; await env.DB.prepare('UPDATE efir SET cfg=? WHERE id=?').bind(JSON.stringify(cf), e.id).run(); return bcp }
@@ -4533,6 +4548,7 @@ async function tgqRender(env, x, C) { const P = String(x.job).split(':'), now = 
     return { m: await evRender(env, ev, E, e0 || evNext(E, now), { text: b.text, btns: efJ(b.btns, []) || [] }, { name: x.rname, k: x.k }), img: b.img } }
   if (P[0] === 'plan') { const p = await get('pl' + P[1], () => env.DB.prepare('SELECT * FROM bc_plan WHERE id=?').bind(+P[1]).first()); if (!p || p.st === 'cancel') return null; const d = efJ(p.data, {});
     const st = await get('st' + p.cc, async () => { const M = {}; for (const z of (await appStudents(env, appScope({ role: p.role, cid: p.cid }, p.cc))).students || []) M[z.uid] = z; return M }), z = st[+String(x.k).slice(1)] || {};
+    if (d.efir) { const e = await get('ef' + d.efir, () => efGet(env, d.efir)), stream = efNoticeStream(e); if (!e || (stream && !(z.st || []).includes(stream))) return null }
     const BL = (Array.isArray(d.btns) ? d.btns : []).filter(b => b && /^https:\/\//.test(String(b.u || ''))).slice(0, 5).map(b => [{ text: String(b.t || 'Открыть').slice(0, 40), url: String(b.u).slice(0, 500) }]);
     return { m: { text: th(String(d.text || '').trim().slice(0, 3000).replace(/\{имя\}/g, firstName(z.name) || 'привет')), kb: BL.length ? BL : undefined } } }
   if (P[0] === 'rem') { const e = await get('ef' + x.efir_id, () => efGet(env, x.efir_id)); if (!e || e.del) return null; const ph = P[2], at = e.kind === 'auto' ? +x.gsess || 0 : e.start, h = efHost(e);
