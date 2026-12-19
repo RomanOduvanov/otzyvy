@@ -158,8 +158,11 @@ let RC = null; /* кэш рейтинга в памяти изолята, 60 с 
 /* 29.11 (Роман: рейтинг закрытой группы): у каждого потока свой рейтинг — kv 'rating' (поток 2.0) и 'rating:<s>' (gamify.py --stream s → /rating/put?s=s).
    loadData(env) — рейтинг 2.0 (как раньше, для общих списков); loadData(env, uid) — рейтинг потока, где учится этот ученик (нет ни в одном — 2.0) */
 const RSTREAMS = ['zg']; let RCS = {};
-async function loadStream(env, s) { const c = RCS[s]; if (c && Date.now() - c.at < 60e3) return c.D; let row = null; try { row = await env.DB.prepare('SELECT v FROM kv WHERE k=?').bind('rating:' + s).first() } catch (e) {}
-  const D = row && row.v ? JSON.parse(row.v) : null; RCS[s] = { at: Date.now(), D }; return D }
+async function loadStream(env, s) { const c = RCS[s]; if (c && Date.now() - c.at < 60e3) return c.D;
+  const row = await env.DB.prepare('SELECT v FROM kv WHERE k=?').bind('rating:' + s).first();
+  const D = row && row.v ? JSON.parse(row.v) : null;
+  if (!D || !Array.isArray(D.rows)) return null;
+  RCS[s] = { at: Date.now(), D }; return D }
 async function loadData(env, uid) { const D = await loadData0(env); if (uid == null || uid === '' || !D) return D; const has = X => !!(X && X.rows && X.rows.some(x => x.uid != null && String(x.uid) === String(uid)));
   if (has(D)) return D; for (const s of RSTREAMS) { let Z = null; try { Z = await loadStream(env, s) } catch (e) {} if (has(Z)) return Z } return D }
 async function loadAll(env) { const L = []; try { L.push(await loadData0(env)) } catch (e) {} for (const s of RSTREAMS) { try { const Z = await loadStream(env, s); if (Z) L.push(Z) } catch (e) {} } return L }
@@ -173,10 +176,28 @@ async function loadData0(env) { if (RC && Date.now() - RC.at < 60e3) return RC.D
   if (env && env.DATA_URL === 'off') throw new Error('нет рейтинга: gamify.py ещё не загрузил его на сервер (/rating/put)');
   const r = await fetch(((env && env.DATA_URL) || DATA_URL) + '?t=' + Date.now()); if (!r.ok) throw new Error('data.json ' + r.status); const D = await r.json(); RC = { at: Date.now(), D }; return D }
 /* рейтинг для вошедшего ученика (CODE-04): без uid, h с серверной солью, срок доступа (acc) — только в своей строке; часы на платформе — внутри */
-/* 29.11: s — поток страницы рейтинга (#…&s=zg у iframe закрытой группы): ученик всегда видит свой поток, команда — поток страницы */
+/* Для страницы закрытой группы учитываем подтверждённое членство GetCourse до первого расчёта.
+   Проверяем только авторизованного пользователя. Параметр for не даёт прав на чужой поток. */
 async function ratingFor(env, me, forU, sq) {
-  const D0 = await loadData(env, me), stf = String(env.ADMIN_UIDS || '499631257').split(/[\s,]+/).includes(String(me)) || !!CURATORS.find(c => c.uid === +me) || isStaffUid(env, me);
-  const D = sq && RSTREAMS.includes(sq) && stf ? (await loadStream(env, sq)) || D0 : D0, priv = !!(D.rows.length && D.rows[0].uid != null), oldMe = priv ? null : await hashUid(me);
+  const stf = String(env.ADMIN_UIDS || '499631257').split(/[\s,]+/).includes(String(me)) || !!CURATORS.find(c => c.uid === +me) || isStaffUid(env, me);
+  let D0 = null, D;
+  if (sq === 'zg') {
+    const Z = await loadStream(env, 'zg');
+    if (!Z || !Array.isArray(Z.rows)) throw new Error('rating stream unavailable');
+    const course = Z.course || {};
+    if (String(course.id) !== '935980906' && !/^3[.]0.*закрытая группа/i.test(course.stream || '')) throw new Error('wrong rating stream');
+    if (/^2[.]0/.test(course.stream || '')) throw new Error('wrong rating stream');
+    const ranked = Z.rows.some(x => x.uid != null && String(x.uid) === String(me));
+    if (!stf && !ranked) {
+      const member = await env.DB.prepare('SELECT 1 AS ok FROM grp_member WHERE gid=? AND uid=?').bind(5027852, me).first();
+      if (!member || !member.ok) return null;
+    }
+    D = Z;
+  } else {
+    D0 = await loadData(env, me);
+    D = sq && RSTREAMS.includes(sq) && stf ? (await loadStream(env, sq)) || D0 : D0;
+  }
+  const priv = !!(D.rows.length && D.rows[0].uid != null), oldMe = priv ? null : await hashUid(me);
   const T = {}; if (priv) for (const r of ((await env.DB.prepare('SELECT uid, SUM(site) s, SUM(video) v FROM time GROUP BY uid').all()).results || [])) T[String(r.uid)] = [r.s | 0, r.v | 0];
   const adm = String(env.ADMIN_UIDS || '499631257').split(/[\s,]+/).includes(String(me)), rows = [], hours = {}, ids = {}, cc = !adm && CURATORS.find(c => c.uid === +me), mine = {};
   if (cc && priv) for (const s of ((await env.DB.prepare('SELECT uid FROM student WHERE curator=?').bind(cc.id).all()).results || [])) mine[String(s.uid)] = 1;
@@ -934,7 +955,9 @@ const APP = {
         const out = {}; for (const r of ((await env.DB.prepare('SELECT uid, SUM(COALESCE(rub, amount)) c FROM bank_tx WHERE conf=1 AND del_at IS NULL GROUP BY uid').all()).results || [])) { const p = bPts(r.c); if (p > 0 && !isStaffUid(env, r.uid)) out[r.uid] = p }
         return json(req, out, 200, { 'Cache-Control': 'no-store' }) }
       if (path === '/rating') { const w = await who(env, u.searchParams.get('v') || u.searchParams.get('t'), 'av'); if (!w.uid) return deny(req);
-        return json(req, await ratingFor(env, w.uid, u.searchParams.get('for'), u.searchParams.get('s')), 200, { 'Cache-Control': 'private, max-age=60' }) }
+        const result = await ratingFor(env, w.uid, u.searchParams.get('for'), u.searchParams.get('s'));
+        if (!result) return json(req, { ok: false, err: 'stream' }, 403, { 'Cache-Control': 'no-store' });
+        return json(req, result, 200, { 'Cache-Control': 'private, max-age=60' }) }
       /* расписание для виджета «Ближайшие открытия»: без личных данных */
       /* расписание и структура курса (модули → части → уроки) для виджетов и страниц курса: без личных данных */
       if (path === '/sched') { const D = await loadData(env);
