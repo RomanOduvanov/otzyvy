@@ -369,8 +369,8 @@ const FS={
   return n>0?[n+' '+FS.pl(n,['день','дня','дней']),'до '+d.getDate()+' '+FS.M[d.getMonth()]]:n===0?['Последний день','доступ до конца дня']:['Закончился','продли доступ в поддержке']},
  /* карточка ученика. o: {awards, link (url рейтинга или null), target} */
  me(el,D,r,o){const A=o.awards,esc=FS.esc,fmt=FS.fmt;
-  if(!r){el.innerHTML=`<div class="mc-top"><div class="mc-aw" style="background-image:url(${A}r1.jpg)"></div><div class="mc-id"><div class="mc-l">Карьерная лестница</div><div class="mc-r">Скоро здесь будет твоё место</div></div></div>
-   <p class="mc-nx">Баллы начисляются за уроки, анкеты и домашки. Рейтинг пересчитывается утром и вечером — после первого урока ты появишься в нём.</p>${o.link?`<a class="mc-btn" href="${o.link}" target="${o.target||'_top'}">Открыть рейтинг потока <i>→</i></a>`:''}`;return}
+  if(!r){el.innerHTML=`<div class="mc-top"><div class="mc-aw" style="background-image:url(${A}r1.jpg)"></div><div class="mc-id"><div class="mc-l">Карьерная лестница</div><div class="mc-r">Место пока не определено</div></div></div>
+   <p class="mc-nx">Если куратор уже принял работу, повторно сдавать её не нужно. Если баллы не появились после обновления рейтинга, напиши в службу заботы.</p>${o.link?`<a class="mc-btn" href="${o.link}" target="${o.target||'_top'}">Открыть рейтинг потока <i>→</i></a>`:''}`;return}
   const i=FS.rki(D,r),cur=D.ranks[i],nx=D.ranks[i+1],lo=cur[1],hi=nx?nx[1]:lo,pc=nx?Math.max(3,Math.min(100,Math.round(100*(r.pts-lo)/(hi-lo)))):100;
   el.innerHTML=`<div class="mc-top"><div class="mc-aw" style="background-image:url(${A}${cur[2]}.jpg)"></div>
    <div class="mc-id"><div class="mc-l">Твоё звание</div><div class="mc-r">${esc(r.rank)}</div></div>
@@ -507,7 +507,7 @@ document.getElementById('upd').textContent='Загружаем рейтинг…
 FS.data().then(D=>{const A='../awards/';const {esc,fmt}=FS;
 document.getElementById('upd').textContent='Обновлено '+D.updated+' · '+D.n+' '+(D.n%10===1&&D.n%100!==11?'ученик':D.n%10>=2&&D.n%10<=4&&(D.n%100<12||D.n%100>14)?'ученика':'учеников');
 const MED=[['Ранняя пташка','уроки модуля в срок ×2'],['Голос потока','8+ анкет обратной связи'],['Максималист','3 домашки на максимальном уровне'],['Первый в потоке','первым сдал принятую домашку']];
-let me=null;try{me=localStorage.getItem('rt-me-name')}catch(e){}
+let me=null; // Не подставляем сохранённое на устройстве чужое имя при отсутствии строки.
 let auto=null,adm=null;let SK='place',SD=1;
 const RI=x=>D.ranks.findIndex(r=>r[0]===x.rank),TI=x=>x.tar==='Премиум Амазон'?2:x.tar?1:0;
 const KV={place:x=>-x.place,name:x=>x.name,rank:x=>RI(x)*1e5+x.pts,tar:x=>TI(x)*1e5+x.pts,lessons:x=>x.lessons,vh:x=>x.vh||0,hw:x=>x.hw,ontime:x=>x.ontime,pts:x=>x.pts};
@@ -521,7 +521,7 @@ function renderMe(){const r=auto||D.rows.find(x=>x.name===me)||null;const el=doc
  FS.me(el,D,r,{awards:A,link:null});
  if(!auto){const opts='<option value="">— выбери себя —</option>'+D.rows.map(x=>`<option${r&&x===r?' selected':''}>${esc(x.name)}</option>`).join('');
   el.insertAdjacentHTML('beforeend',`<div class="pick">${r?'Это не ты?':'Найди себя:'} <select id="sel">${opts}</select></div>`);
-  document.getElementById('sel').onchange=e=>{me=e.target.value;try{localStorage.setItem('rt-me-name',me)}catch(_){}renderAll()}}
+  document.getElementById('sel').onchange=e=>{me=e.target.value;renderAll()}}
  FS.nbsp(el);return r}
 function renderAll(){const r=renderMe();
  document.getElementById('ladder').innerHTML=D.ranks.map((x,i)=>`<div class="card rk${!r||rankIdx(r)>=i?' got':''}${r&&rankIdx(r)===i?' cur':''}"><div class="im" style="background-image:url(${A}${x[2]}.jpg)"></div><div class="rn">${x[0]}</div><div class="rp">${fmt(x[1])} баллов${i===5?' + скорость':''}</div></div>`).join('');
