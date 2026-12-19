@@ -153,6 +153,13 @@
 <script>
 /* общий модуль страниц рейтинга: утилиты, карточка ученика, карточка x2, плашка тарифа.
    gamify.py вставляет этот файл в rating_template.html и embed_template.html вместо комментария FS_JS */
+// Совпадает с адресами рейтингов в GetCourse. Данные API не используются как URL.
+function ratingPage(course){
+ const id=String(course?.id||'');
+ if(id==='936058817')return '936058819';
+ if(id==='935980906'||/^3[.]0.*закрытая группа/i.test(course?.stream||''))return '935980908';
+ return '935952152';
+}
 const FS={
  API:'https://oduvanov-api.romanoduvanov52.workers.dev',
  /* часы на платформе и за видео уроков с сервера: {h:[сайт, видео]} в секундах */
@@ -311,7 +318,7 @@ FS.shareCard=async function(D,r,o){
 
  /* блоки */
  const header=(X,Y,w)=>{mark(X,Y,44);font(500,34);T('Oduvanov',X+60,Y+23,'#fff');const ow=tw('Oduvanov');T('School',X+60+ow,Y+23,'#c9a2ff');
-  font(600,22);const fl=(o.flow||'AI-креатор · поток 2.0').toUpperCase();const fw=tw(fl)+40;chip(fl,X+w-fw,Y-1,'line')};
+  font(600,22);const fl=(o.flow||(D.course?.stream?'AI-креатор · '+D.course.stream:'AI-креатор')).toUpperCase();const fw=tw(fl)+40;chip(fl,X+w-fw,Y-1,'line')};
  const avatar=(X,Y,AS)=>{const R=AS/6;
   if(tp||hot){const cols=tp?MED[tp][4]:['#ff6a3d','#ffd36b','#d77fff'],gl=tp?MED[tp][5]:'rgba(255,120,60,.45)';x.save();x.shadowColor=gl;x.shadowBlur=AS/4;rr(X-6,Y-6,AS+12,AS+12,R+6);
    let g;try{g=x.createConicGradient(-Math.PI/2,X+AS/2,Y+AS/2);cols.concat(cols[0]).forEach((cl,k)=>g.addColorStop(k/cols.length,cl))}catch(e){g=grad(X,Y,AS,cols)}x.fillStyle=g;x.fill();x.restore()}
@@ -367,9 +374,22 @@ FS.shareCard=async function(D,r,o){
  return await new Promise(ok=>c.toBlob(ok,'image/jpeg',.92));
 };
 
-const post=()=>{try{parent.postMessage({fsProfH:document.getElementById('w').style.display==='none'?0:Math.ceil(document.body.getBoundingClientRect().height)+2},'*')}catch(e){}};
-FS.data().then(async D=>{const u=FS.uid();if(!u){post();return}const h=D.fh;const r=D.rows.find(x=>x.h===h);if(!r){post();return}
- const H=await FS.hours();if(H){const t=H[r.h]||[0,0];r.vs=t[0];r.vh=t[1]}document.getElementById('w').style.display='';FS.profile(document.getElementById('p'),D,r,{awards:'../awards/',me:/me=1/.test(location.hash)});post()}).catch(post);
+// До ответа сервера не посылаем нулевую высоту. При сбое родитель покажет повторную загрузку.
+let ready=false;
+const post=()=>{if(!ready)return;try{parent.postMessage({fsProfH:document.getElementById('w').style.display==='none'?0:Math.ceil(document.body.getBoundingClientRect().height)+2},'*')}catch(e){}};
+FS.data().then(async D=>{
+ const u=FS.uid(),h=D.fh;
+ if(!u||!h||!Array.isArray(D.rows))return;
+ const r=D.rows.find(x=>x.h===h);
+ if(r){
+  const H=await FS.hours();if(H){const t=H[r.h]||[0,0];r.vs=t[0];r.vh=t[1]}
+  const link=document.querySelector('#w a.lnk');
+  link.href=link.href.replace(/\d+$/,ratingPage(D.course));
+  document.getElementById('w').style.display='';
+  FS.profile(document.getElementById('p'),D,r,{awards:'../awards/',me:/me=1/.test(location.hash)});
+ }
+ ready=true;post();
+}).catch(()=>{ /* Оставляем штатный таймер ошибки в GetCourse. */ });
 let SD=null,SR=null;
 /* «Поделиться результатом»: родитель (кабинет GetCourse) просит картинку */
 addEventListener('message',async e=>{if(!e.data||!e.data.fsShare||!/^https:\/\/oduvanovroman\.getcourse\.ru$/.test(e.origin))return;

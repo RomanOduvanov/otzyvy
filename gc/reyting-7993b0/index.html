@@ -1,5 +1,5 @@
 <!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="robots" content="noindex,nofollow"><title>Рейтинг потока 2.0 · AI-креатор</title>
+<meta name="robots" content="noindex,nofollow"><title>Рейтинг потока · AI-креатор</title>
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@400;500;600;700&display=swap" rel="stylesheet">
 <style>
@@ -257,9 +257,9 @@ h2{font-size:32px;font-weight:500;letter-spacing:-.03em;margin:56px 0 20px}h2 sp
 body{padding-bottom:80px}
 }
 </style></head><body><div class="w">
-<div class="top-l"><svg class="bmk" viewBox="0 0 64 64" aria-hidden="true"><rect x="0" y="0" width="20" height="20" rx="4"/><rect x="22" y="0" width="20" height="20" rx="4"/><rect x="0" y="22" width="20" height="20" rx="4"/><rect x="44" y="22" width="20" height="20" rx="4"/><rect x="0" y="44" width="20" height="20" rx="4"/><rect x="22" y="44" width="20" height="20" rx="4"/><rect x="44" y="44" width="20" height="20" rx="4"/><rect class="a" x="44" y="0" width="20" height="20" rx="4"/></svg><b>Oduvanov<i>School</i></b><span>·</span>AI-креатор с 0 до PRO · поток 2.0</div>
+<div class="top-l"><svg class="bmk" viewBox="0 0 64 64" aria-hidden="true"><rect x="0" y="0" width="20" height="20" rx="4"/><rect x="22" y="0" width="20" height="20" rx="4"/><rect x="0" y="22" width="20" height="20" rx="4"/><rect x="44" y="22" width="20" height="20" rx="4"/><rect x="0" y="44" width="20" height="20" rx="4"/><rect x="22" y="44" width="20" height="20" rx="4"/><rect x="44" y="44" width="20" height="20" rx="4"/><rect class="a" x="44" y="0" width="20" height="20" rx="4"/></svg><b>Oduvanov<i>School</i></b><span>·</span><span id="flowName">AI-креатор</span></div>
 <h1>Карьерная лестница <span>потока</span></h1>
-<div class="upd" id="upd"></div>
+<div class="upd" id="upd" role="status"></div>
 <div class="grid"><div class="mc" id="me"></div><div class="x2" id="x2"></div></div>
 <h2 id="ranks">Звания <span>и награды</span></h2><div class="ladder" id="ladder"></div>
 <h2>Медали <span>за подвиги</span></h2><div class="medals" id="medals"></div>
@@ -268,7 +268,7 @@ body{padding-bottom:80px}
 <div class="card tbl"><div class="th" id="th"><button data-k="place">#</button><button data-k="name">Ученик</button><button data-k="rank">Звание</button><button data-k="tar">Тариф</button><button data-k="lessons">Уроки</button><button data-k="vh" title="Сколько часов ученик смотрел видео уроков">Часы уроков</button><button data-k="hw">Домашки</button><button data-k="ontime">В срок ×2</button><button data-k="pts" class="r">Баллы</button></div><div id="rows"></div></div>
 <h2>Как зарабатывать <span>баллы</span></h2>
 <div class="rules"><div class="card rl"><b>10</b><span>за каждый пройденный урок</span></div><div class="card rl"><b>15</b><span>за анкету обратной связи</span></div><div class="card rl"><b>20 · 40 · 70</b><span>за домашку: лёгкий, средний, максимальный уровень — после «Принято» куратором</span></div><div class="card rl"><b>×2</b><span>уроки и&nbsp;анкеты в&nbsp;первые 48&nbsp;часов после открытия модуля, домашки&nbsp;— в&nbsp;первые 72&nbsp;часа</span></div></div>
-<div class="foot">Рейтинг обновляется утром и вечером. Дизайнер-миллионер — только при 2500 баллах и 80% заданий, сделанных в срок ×2.</div>
+<div class="foot">Дата последнего расчёта указана над таблицей. Новые баллы появятся после пересчёта. Дизайнер-миллионер — только при 2500 баллах и 80% заданий, сделанных в срок ×2.</div>
 </div>
 <script>
 /* общий модуль страниц рейтинга: утилиты, карточка ученика, карточка x2, плашка тарифа.
@@ -284,8 +284,20 @@ const FS={
   const f=e=>{if(GCS.indexOf(e.origin)<0||!e.data||!('fsAuth' in e.data))return;end(e.data.fsAuth)};addEventListener('message',f);
   const ask=()=>{GCS.forEach(o=>{try{parent.postMessage({fsNeedAuth:1,force:force?1:0},o)}catch(e){}})};ask();iv=setInterval(ask,800);setTimeout(()=>end(null),25000)})},
  data(){return FS._d||(FS._d=(async()=>{let fr=0;for(let i=0;i<4;i++){try{const a=await FS.auth(fr);fr=0;if(!a||!a.v){fr=1;throw new Error('auth')}
-   const u=FS.uid(),sm=(location.hash||'').match(/[#&]s=(\w+)/),r=await fetch(FS.API+'/rating?v='+encodeURIComponent(a.v)+(u?'&for='+u:'')+(sm?'&s='+sm[1]:''),{cache:'no-store'});if(r.status===401){fr=1;throw new Error('401')}if(!r.ok)throw new Error('http '+r.status);
-   const D=await r.json();if(!D||!D.rows)throw new Error('rating');D.fh=D.fh||D.me;try{FS.sw(D)}catch(e){}try{const cs=D.course&&D.course.stream;if(cs&&cs!=='2.0')document.querySelectorAll('.top-l').forEach(e=>{e.innerHTML=e.innerHTML.replace('AI-креатор с 0 до PRO · поток 2.0','AI-креатор · '+cs)})}catch(e){}return D}catch(e){if(i===3)throw e;await new Promise(s=>setTimeout(s,[1500,4000,8000][i]))}}})().catch(e=>{FS._d=null;throw e}))},
+   const u=FS.uid(),sm=(location.hash||'').match(/[#&]s=(\w+)/);
+   const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),12000);
+   let D;
+   try{
+    const r=await fetch(FS.API+'/rating?v='+encodeURIComponent(a.v)+(u?'&for='+u:'')+(sm?'&s='+sm[1]:''),{cache:'no-store',signal:ctrl.signal});if(r.status===401){fr=1;throw new Error('401')}if(!r.ok)throw new Error('http '+r.status);
+    D=await r.json();
+   }finally{clearTimeout(timer)}
+   if(!D||!Array.isArray(D.rows))throw new Error('rating');
+   if(sm && sm[1]==='zg'){
+     const course=D.course||{};
+     if(String(course.id)!=='935980906' && !/^3[.]0.*закрытая группа/i.test(course.stream||'')) throw new Error('wrong stream');
+     if(/^2[.]0/.test(course.stream||'')) throw new Error('wrong stream');
+   }
+   D.fh=D.fh||D.me;try{FS.sw(D)}catch(e){}try{const cs=D.course&&D.course.stream;if(cs)document.getElementById('flowName').textContent='AI-креатор · '+(cs==='2.0'?'поток 2.0':cs)}catch(e){}return D}catch(e){if(i===3)throw e;await new Promise(s=>setTimeout(s,[1500,4000,8000][i]))}}})().catch(e=>{FS._d=null;throw e}))},
  /* 29.11: команде — переключатель потока над рейтингом (ученик всегда видит свой поток; сервер отдаёт streams только команде) */
  sw(D){if(!D.streams||!D.streams.length||document.getElementById('fsSw')||/embed/.test(location.pathname))return;const cur=D.s||'',w=document.createElement('div');w.id='fsSw';w.style.cssText='position:relative;z-index:5;display:flex;gap:6px;justify-content:center;padding:10px 12px 0;font:500 13px "Inter Tight",Inter,system-ui,sans-serif';
   D.streams.forEach(x=>{const b=document.createElement('a');b.textContent=x.name;b.href='#'+((location.hash.match(/u=\d+/)||[''])[0])+(x.s?'&s='+x.s:'');b.style.cssText='padding:7px 14px;border-radius:999px;text-decoration:none;color:'+(x.s===cur?'#602364':'#fff')+';background:'+(x.s===cur?'linear-gradient(180deg,#fef8ff,#fccbff)':'rgba(255,255,255,.11)');b.onclick=e=>{e.preventDefault();location.hash=b.getAttribute('href').slice(1);location.reload()};w.appendChild(b)});document.body.insertBefore(w,document.body.firstChild)},
@@ -487,6 +499,11 @@ FS.shareCard=async function(D,r,o){
  return await new Promise(ok=>c.toBlob(ok,'image/jpeg',.92));
 };
 
+if (/[#&]s=zg(?:&|$)/.test(location.hash)) {
+  document.getElementById('flowName').textContent='AI-креатор · 3.0 · Закрытая группа';
+  document.title='Рейтинг потока 3.0 · Закрытая группа';
+}
+document.getElementById('upd').textContent='Загружаем рейтинг…';
 FS.data().then(D=>{const A='../awards/';const {esc,fmt}=FS;
 document.getElementById('upd').textContent='Обновлено '+D.updated+' · '+D.n+' '+(D.n%10===1&&D.n%100!==11?'ученик':D.n%10>=2&&D.n%10<=4&&(D.n%100<12||D.n%100>14)?'ученика':'учеников');
 const MED=[['Ранняя пташка','уроки модуля в срок ×2'],['Голос потока','8+ анкет обратной связи'],['Максималист','3 домашки на максимальном уровне'],['Первый в потоке','первым сдал принятую домашку']];
@@ -547,5 +564,5 @@ renderAll();
   d.innerHTML='<h3>'+x.place+'. '+esc(x.name)+'</h3><span>Баллы: <b>'+fmt(x.pts)+'</b></span><span>Место: <b>'+x.place+'</b></span><span>Звание: <b>'+esc(x.rank)+'</b></span><span>Тариф: <b>'+esc(x.tar||'—')+'</b></span><span>Уроки: <b>'+x.lessons+'</b></span><span>Часы уроков: <b>'+(x.vh?FS.hrs(x.vh):'—')+'</b></span><span>Домашки: <b>'+x.hw+'</b></span><span>В срок ×2: <b>'+x.ontime+'%</b></span><span class="full">Медали: <b>'+((x.medals||[]).map(esc).join(', ')||'пока нет')+'</b></span><span class="full"><button>Открыть профиль →</button></span><span class="x">Свернуть</span>';
   d.querySelector('button').onclick=ev=>{ev.stopPropagation();w.remove();openProf(x.h)};w.onclick=ev=>{if(ev.target===w||ev.target.classList.contains('x'))w.remove()};document.body.appendChild(w)},true);
  aug();addEventListener('resize',()=>{rows.querySelectorAll('.rt-sub').forEach(s=>s.remove());aug()})})();
-}).catch(()=>{document.getElementById('upd').textContent='Рейтинг виден только в личном кабинете OduvanovSchool.'});
+}).catch(()=>{document.getElementById('upd').textContent='Не удалось загрузить рейтинг. Обнови страницу через минуту.'});
 </script><div class="pm" id="pm" role="dialog" aria-modal="true"><div class="pm-b"><button class="pm-x" id="pmx" aria-label="Закрыть">×</button><div id="pmc"></div></div></div></body></html>
