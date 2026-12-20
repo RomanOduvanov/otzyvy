@@ -1574,10 +1574,11 @@ async function appLoginTg(env, chat, nonce, from) {
 async function appSession(env, req) { const t = (req.headers.get('Authorization') || '').replace(/^Bearer\s+/, ''); if (!/^[0-9a-f]{32}$/.test(t)) return null;
   const s = await kvGet(env, 'sess:' + t); if (!s || s.exp < Date.now()) return null; s.tok = t; return s }
 /* 04.11: отправка пачки рассылки (до 35 человек) — из пульта сразу и из запланированных (bcPlanTick) */
-async function bcSend(env, s, o) { const cc = appScope(s, o.c), ch = ['tg', 'mail', 'both'].includes(o.ch) ? o.ch : 'tg';
+async function bcSend(env, s, o, groupReminder = false) { const cc = appScope(s, o.c), ch = ['tg', 'mail', 'both'].includes(o.ch) ? o.ch : 'tg';
     const text = String(o.text || '').trim().slice(0, 3000); if (!text) return { ok: false, err: 'empty' };
-    const all = (await appStudents(env, cc)).students; const want = Array.isArray(o.uids) && o.uids.length ? new Set(o.uids.map(Number)) : null;
-    const inW = x => !want || want.has(x.uid), toT = ch === 'mail' ? [] : all.filter(x => x.tgid && inW(x));
+    // Только внутренняя отправка по проверенному плану. Не принимать флаг из запроса.
+    const all = (await appStudents(env, groupReminder && ch === 'tg' && o.uids?.length ? 'all' : cc)).students; const want = Array.isArray(o.uids) && o.uids.length ? new Set(o.uids.map(Number)) : null;
+    const inW = x => !want || want.has(groupReminder ? +x.uid : x.uid), toT = ch === 'mail' ? [] : all.filter(x => x.tgid && inW(x));
     let toM = ch === 'tg' ? [] : all.filter(x => x.em && inW(x));
     if (toM.length) { const off = new Set((await qAll(env.DB.prepare('SELECT uid FROM mail_off'))).map(r => +r.uid)); toM = toM.filter(x => !off.has(+x.uid)) }
     if (toT.length > 40 || toM.length > 100) return { ok: false, err: 'batch' }; /* бесплатный Cloudflare: ~50 запросов за вызов — страница шлёт пачками по 35 */
@@ -1606,25 +1607,45 @@ async function bcPlanTick(env, B, pid) { if (await tgqPaid(env)) return bcPlanQ(
   const U = d.uids || [], part = U.slice(P.done, P.done + 30), s = { role: P.role, cid: P.cid };
   if (!part.length) { await env.DB.prepare("UPDATE bc_plan SET st='done' WHERE id=?").bind(P.id).run(); return { done: P.id } }
   let send = part;
-  if (saved && efNoticeStream(e)) {
+  const zg = zgReminder(e, d, P);
+  if (saved && (zg || efNoticeStream(e))) {
     const allowed = new Set(await efAudUids(env, e));
     send = part.filter(uid => allowed.has(+uid));
   }
+  if (zg && (['done', 'rec'].includes(e.status) || (d.kind !== 'efir-s' && e.status === 'live'))) send = [];
   const claimed = await env.DB.prepare("UPDATE bc_plan SET st='run', done=? WHERE id=? AND done=? AND st IN ('plan','run')").bind(P.done + part.length, P.id, P.done).run();
   if (!claimed.meta?.changes) return { skip: 'claimed' }; /* повторный тик не отправит ту же пачку */
-  const r = send.length ? await bcSend(env, s, { c: P.cc, uids: send, ch: d.ch, subj: d.subj, text: d.text, btns: d.btns, bid: 'plan' + P.id, noTg: d.noTg }) : { sent: 0 };
+  const r = send.length ? await bcSend(env, s, { c: P.cc, uids: send, ch: d.ch, subj: d.subj, text: d.text, btns: d.btns, bid: 'plan' + P.id, noTg: d.noTg }, zg) : { sent: 0 };
   await env.DB.prepare("UPDATE bc_plan SET sent=sent+?, fail=fail+?, msent=msent+?, st=CASE WHEN done>=? THEN 'done' ELSE st END WHERE id=?").bind(r.sent | 0, (r.fail | 0) + (r.mfail | 0), r.msent | 0, U.length, P.id).run();
   if (P.done + part.length >= U.length) await logIt(env, 'bcplan-done', 0, P.cc + ' ' + P.id);
   return { id: P.id, part: part.length, r } }
 /* 08.11 Э0.П: bc_plan на Paid — Telegram ставится в tg_q целиком (plan:<id>), почта — по-старому пачками по 30; счётчики sent / fail дописывает drain */
+function zgReminder(e, d, p) {
+  if (!e || e.del || e.kind !== 'live' || e.tariff !== 'sel' || !e.host_cid || e.host_cid === 'admin' ||
+      p.role !== 'curator' || p.cid !== e.host_cid || p.cc !== p.cid || d.ch !== 'tg' ||
+      !/^efir-[dhs]$/.test(d.kind) || +d.efir !== +e.id) return false;
+  const cfg = efJ(e.cfg, {}) || {}, streams = cfg.access && cfg.access.streams;
+  return Array.isArray(streams) && streams.length === 1 && streams[0] === 'g5027852' &&
+    +p.id > 0 && +(cfg.bcp || {})[d.kind.slice(-1)] === +p.id;
+}
 async function bcPlanQ(env, B, pid) { const out = { q: 0, plans: 0 }, now = Date.now(); let L = [];
   try { L = await qAll(pid ? env.DB.prepare("SELECT * FROM bc_plan WHERE id=? AND st IN ('plan','run') AND at<=?").bind(+pid, now) : env.DB.prepare("SELECT * FROM bc_plan WHERE st IN ('plan','run') AND at <= ? ORDER BY at LIMIT 10").bind(now)) } catch (e) { return { skip: 'no table' } }
   for (const P of L) { const d = JSON.parse(P.data || '{}'); out.plans++;
-    if (d.efir && !Array.isArray(d.uids)) { const e = await efGet(env, d.efir); if (!e || e.del || ['done', 'rec'].includes(e.status) || (d.kind !== 'efir-s' && e.status === 'live')) { await env.DB.prepare("UPDATE bc_plan SET st='cancel' WHERE id=?").bind(P.id).run(); continue }
-      d.uids = await efAudUids(env, e) }
+    const saved = Array.isArray(d.uids);
+    let zg = false, eligible = null;
+    if (d.efir && (!saved || (!d.tgq && d.ch === 'tg'))) {
+      const e = await efGet(env, d.efir);
+      if (!e || e.del || ['done', 'rec'].includes(e.status) || (d.kind !== 'efir-s' && e.status === 'live')) {
+        await env.DB.prepare("UPDATE bc_plan SET st='cancel' WHERE id=?").bind(P.id).run(); continue
+      }
+      zg = zgReminder(e, d, P);
+      if (!saved) d.uids = await efAudUids(env, e);
+      else if (zg) eligible = new Set(await efAudUids(env, e));
+      if (zg) d.zgReminder = 1;
+    }
     const U = (d.uids || []).map(Number), s = { role: P.role, cid: P.cid }, ch = ['tg', 'mail', 'both'].includes(d.ch) ? d.ch : 'tg';
     if (!U.length) { await env.DB.prepare("UPDATE bc_plan SET st='done' WHERE id=?").bind(P.id).run(); continue }
-    if (!d.tgq && ch !== 'mail') { const want = new Set(U.slice(P.done | 0)), st = (await appStudents(env, appScope(s, P.cc))).students || [], pri = d.kind === 'efir-s' ? 0 : /^efir-/.test(d.kind || '') ? 1 : 2;
+    if (!d.tgq && ch !== 'mail') { const want = new Set(U.slice(P.done | 0).filter(uid => !eligible || eligible.has(uid))), st = (await appStudents(env, zg ? 'all' : appScope(s, P.cc))).students || [], pri = d.kind === 'efir-s' ? 0 : /^efir-/.test(d.kind || '') ? 1 : 2;
       const n = await tgqAdd(env, st.filter(x => x.tgid && want.has(+x.uid)).map(x => ({ job: 'plan:' + P.id, pri, chat: x.tgid, k: 'u' + x.uid }))); out.q += n; d.tgq = 1;
       const cc = appScope(s, P.cc), log = (await kvGet(env, 'bclog:' + cc)) || []; log.unshift({ bid: 'plan' + P.id, at: new Date().toISOString(), who: s.role === 'admin' ? 'Роман' : ((CURATORS.find(x => x.id === s.cid) || {}).name || 'Куратор'), ch, text: String(d.text || '').slice(0, 1500), btn: null, link: null, all: false, sent: n, fail: 0, msent: 0, q: 1 }); await kvPut(env, 'bclog:' + cc, log.slice(0, 30)) }
     if (ch === 'tg') { await env.DB.prepare("UPDATE bc_plan SET st='done', done=?, data=? WHERE id=?").bind(U.length, JSON.stringify(d), P.id).run(); await logIt(env, 'bcplan-q', 0, P.cc + ' ' + P.id + ' ' + out.q); continue }
@@ -4570,8 +4591,18 @@ async function tgqRender(env, x, C) { const P = String(x.job).split(':'), now = 
     const E = await get('E' + ev.id, () => evEfirs(env, ev.id)), who = efJ(b.who, {}), e0 = who.efir_id ? E.find(z => z.id === +who.efir_id) : null;
     return { m: await evRender(env, ev, E, e0 || evNext(E, now), { text: b.text, btns: efJ(b.btns, []) || [] }, { name: x.rname, k: x.k }), img: b.img } }
   if (P[0] === 'plan') { const p = await get('pl' + P[1], () => env.DB.prepare('SELECT * FROM bc_plan WHERE id=?').bind(+P[1]).first()); if (!p || p.st === 'cancel') return null; const d = efJ(p.data, {});
-    const st = await get('st' + p.cc, async () => { const M = {}; for (const z of (await appStudents(env, appScope({ role: p.role, cid: p.cid }, p.cc))).students || []) M[z.uid] = z; return M }), z = st[+String(x.k).slice(1)] || {};
-    if (d.efir) { const e = await get('ef' + d.efir, () => efGet(env, d.efir)), stream = efNoticeStream(e); if (!e || (stream && !(z.st || []).includes(stream))) return null }
+    const e = d.efir ? await get('ef' + d.efir, () => efGet(env, d.efir)) : null;
+    if (d.efir && !e) return null;
+    const zg = d.zgReminder === 1;
+    if (zg && (!zgReminder(e, d, p) || ['done', 'rec'].includes(e.status) ||
+        (e.status === 'live' && d.kind !== 'efir-s'))) return null;
+    const scope = zg ? 'all' : appScope({ role: p.role, cid: p.cid }, p.cc);
+    const st = await get('st' + scope, async () => { const M = {}; for (const z of (await appStudents(env, scope)).students || []) M[z.uid] = z; return M }), z = st[+String(x.k).slice(1)] || {};
+    if (zg) {
+      const allowed = await get('zgAudience:' + e.id, async () => new Set(await efAudUids(env, e)));
+      if (!z.tgid || String(z.tgid) !== String(x.chat) || !allowed.has(+z.uid)) return null;
+    }
+    const stream = efNoticeStream(e); if (stream && !(z.st || []).includes(stream)) return null;
     const BL = (Array.isArray(d.btns) ? d.btns : []).filter(b => b && /^https:\/\//.test(String(b.u || ''))).slice(0, 5).map(b => [{ text: String(b.t || 'Открыть').slice(0, 40), url: String(b.u).slice(0, 500) }]);
     return { m: { text: th(String(d.text || '').trim().slice(0, 3000).replace(/\{имя\}/g, firstName(z.name) || 'привет')), kb: BL.length ? BL : undefined } } }
   if (P[0] === 'rem') { const e = await get('ef' + x.efir_id, () => efGet(env, x.efir_id)); if (!e || e.del) return null; const ph = P[2], at = e.kind === 'auto' ? +x.gsess || 0 : e.start, h = efHost(e);
