@@ -3090,13 +3090,22 @@ async function curApi(env, req, path) { const u = new URL(req.url); await bksSt(
     const [nw, nh, ne] = await env.DB.batch([all ? env.DB.prepare('SELECT cid, uid FROM cwait') : env.DB.prepare('SELECT cid, uid FROM cwait WHERE cid=?').bind(cid), all ? env.DB.prepare('SELECT COUNT(*) n FROM cur_hw WHERE at>=?').bind(from) : env.DB.prepare('SELECT COUNT(*) n FROM cur_hw WHERE cid=? AND at>=?').bind(cid, from),
       env.DB.prepare('SELECT t.uid, COALESCE(SUM(COALESCE(t.rub, t.amount)),0) total, COALESCE(SUM(CASE WHEN t.conf=1 THEN COALESCE(t.rub, t.amount) ELSE 0 END),0) conf FROM bank_tx t JOIN student s ON s.uid=t.uid WHERE t.del_at IS NULL' + (all ? '' : ' AND s.curator=?') + ' GROUP BY t.uid').bind(...(all ? [] : [cid]))]);
     const er = (ne.results || []).filter(x => !isStaffUid(env, x.uid)), earned = Math.round(er.reduce((t, x) => t + (x.total || 0), 0)), earned_conf = Math.round(er.reduce((t, x) => t + (x.conf || 0), 0));
-    let card, students;
+    let card, students, assigned;
     if (all) { const [rs, rt] = await env.DB.batch([env.DB.prepare('SELECT wsec FROM cresp WHERE answered>=?').bind(from / 1000 | 0), env.DB.prepare('SELECT AVG(stars) a, COUNT(*) n FROM chat_rate')]), med = medOf((rs.results || []).map(r => r.wsec).filter(x => x > 0)), sr = (rt.results || [])[0] || {};
       card = { name: 'Все кураторы', avg_reply_min: med == null ? null : Math.max(1, Math.round(med / 60)), stars: sr.n ? Math.round(sr.a * 10) / 10 : null, stars_n: sr.n | 0, hours: null, online: null };
       students = ((await appStudents(env, 'all')).students || []).length }
-    else { card = await curCard(env, cid); students = ((await qAll(env.DB.prepare('SELECT uid FROM student WHERE curator=?').bind(cid))).filter(x => !isStaffUid(env, x.uid))).length }
+    else {
+      card = await curCard(env, cid);
+      const mine = (await qAll(env.DB.prepare('SELECT uid FROM student WHERE curator=?').bind(cid))).filter(x => !isStaffUid(env, x.uid));
+      students = mine.length;
+      // Only a curator's own feed receives assignment IDs. No rating or bank membership required.
+      if (s.role === 'curator' && cid === s.cid && u.searchParams.get('feed') === '1') {
+        const staff = await gcStaffSet(env);
+        assigned = mine.map(x => +x.uid).filter(id => okUid(id) && !staff.has(id));
+      }
+    }
     const hwc = ((nh.results || [])[0] || {}).n || 0, Q = await hwQueues(env);
-    return json(req, Object.assign({ ok: true, cid, name: card.name, who: staffWho(s), role: s.role, students, wait: (nw.results || []).filter(w => !(w.uid && isStaffUid(env, w.uid))).length, hw: hwc, hw_checked: hwc, hw_days: 30, earned, earned_conf,
+    return json(req, Object.assign({ ok: true, cid, name: card.name, who: staffWho(s), role: s.role, students, assigned, wait: (nw.results || []).filter(w => !(w.uid && isStaffUid(env, w.uid))).length, hw: hwc, hw_checked: hwc, hw_days: 30, earned, earned_conf,
       avg_reply_min: card.avg_reply_min, stars: card.stars, stars_n: card.stars_n, hours: card.hours, online: card.online }, hwqOut(Q[cid])), 200, { 'Cache-Control': 'no-store' }) }
   if (path === '/cur/hwlog' && req.method === 'POST') { const st = await staffCan(env, s, +o.uid); if (!st) return json(req, { ok: false, err: 'Это не твой ученик' }, 403);
     const status = o.status === 'rework' ? 'rework' : o.status === 'accept' ? 'accept' : null; if (!status) return json(req, { ok: false, err: 'status: accept или rework' }, 400);
