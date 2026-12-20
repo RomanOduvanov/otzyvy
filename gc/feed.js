@@ -373,8 +373,13 @@
   ['q', 'rw', 'ok'].forEach(readC); load('q'); if (O.full) full();
   Promise.resolve(O.role).then(function (r) { ROLE = r || '' }, function () {}).then(function () {
     var A0 = function (p) { return K.api('staff', p).catch(function () { return null }) };
-    return Promise.all([A0('/bank/staff/list'), A0('/cur/me'), A0('/cur/hwstat?days=1'), modsLoad().catch(function () {})]) }).then(function (r) { var A = r[0] && r[0].students; ME = r[1] && r[1].ok !== false ? r[1] : null; TODAY = r[2] && r[2].checked != null ? r[2].checked : null; TODRW = r[2] && r[2].rework != null ? r[2].rework : null;
+    return Promise.all([A0('/bank/staff/list'), A0('/cur/me?feed=1'), A0('/cur/hwstat?days=1'), modsLoad().catch(function () {})]) }).then(function (r) { var A = r[0] && r[0].students; ME = r[1] && r[1].ok !== false ? r[1] : null; TODAY = r[2] && r[2].checked != null ? r[2].checked : null; TODRW = r[2] && r[2].rework != null ? r[2].rework : null;
     if (A && A.length) { MY = {}; A.forEach(function (x) { MY[x.uid] = { name: x.name, cur: x.curName, cid: x.cur || null, tg: x.tg || null, bot: x.tg_bot } }) }
+    if (ROLE === 'curator' && ME && ME.role === 'curator' && Array.isArray(ME.assigned)) {
+      var details = MY || {};
+      MY = Object.create(null);
+      ME.assigned.forEach(function (uid) { MY[uid] = details[uid] || { cid: ME.cid } });
+    }
     READY = true; ['q', 'rw', 'ok'].forEach(apply); if (box) { sub(box); render() } RDYres(); if (LOADED.q) qPush() });
   return { show: show, full: full, render: function () { if (box) render() }, box: function () { return box },
     uids: function () { var seen = {}, out = []; vis().forEach(function (x) { if (!seen[x.uid]) { seen[x.uid] = 1; out.push(x.uid) } }); return out },
